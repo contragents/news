@@ -1,18 +1,31 @@
-FROM yiisoftware/yii2-php:8.2-fpm
+FROM php:8.2-fpm-alpine
 
-RUN apt-get update
+# Устанавливаем Composer глобально
+RUN curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer
 
-RUN apt-get install -y libpq-dev \
-    && docker-php-ext-configure pgsql -with-pgsql=/usr/local/pgsql \
-    && docker-php-ext-install pdo pdo_pgsql pgsql
+# Устанавливаем рабочую директорию
+WORKDIR /var/www/html
 
-# Объявляем аргумент, который придет из docker-compose.yml
+# Установка зависимостей, включая Xdebug
+RUN apk update && apk add --no-cache \
+    mysql-client \
+    git \
+    autoconf \
+    && pecl install xdebug \
+    && rm -rf /var/cache/apk/*
+
+# Установка зависимостей MySQL
+RUN apk add --no-cache $PHPIZE_DEPS \
+    && docker-php-ext-install pdo pdo_mysql mysqli \
+    && apk del $PHPIZE_DEPS
+
+# Логика XDEBUG
 ARG YII_ENV
 
-# Копируем конфиг. Он будет удален, если YII_ENV != dev
+# Предполагаем, что у вас есть файл xdebug.ini в контексте сборки
 COPY xdebug.ini /usr/local/etc/php/conf.d/99-xdebug.ini
 
-# Устанавливаем Xdebug ИЛИ удаляем его конфиг
+# ❗️ Включаем Xdebug только если YII_ENV == 'dev'
 RUN if [ "$YII_ENV" = "dev" ]; then \
       docker-php-ext-enable xdebug; \
     else \
