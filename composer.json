@@ -1,0 +1,22 @@
+{
+  "name": "ili/news_rss",
+  "description": "News RSS parsing",
+  "type": "project",
+  "minimum-stability": "stable",
+  "require": {
+    "php": "^7.4||^8.0",
+    "ext-redis": "*",
+    "ext-curl": "*",
+    "ext-json": "*"
+  },
+  "require-dev": {},
+  "autoload": {
+    "psr-4": {
+      "classes\\": "private/classes"
+    },
+    "classmap": [
+      "private/MVC/Controller",
+      "private/MVC/Model"
+    ]
+  }
+}

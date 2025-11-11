@@ -41,9 +41,9 @@ services:
         echo '>>> (2/3) Running composer install...';
         
         if [ "$$YII_ENV" = "dev" ]; then
-          composer install -v --no-interaction --prefer-dist --optimize-autoloader;
+          /usr/local/bin/composer install -v --no-interaction --prefer-dist --optimize-autoloader;
         else
-          php -d xdebug.mode=off composer install -v --no-interaction --prefer-dist --optimize-autoloader --no-dev;
+          /usr/local/bin/composer install -v --no-interaction --prefer-dist --optimize-autoloader --no-dev;
         fi;
 
         echo '>>> (3/3) Composer install finished. Starting PHP-FPM...';

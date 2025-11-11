@@ -6,7 +6,7 @@ RUN curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local
 # Устанавливаем рабочую директорию
 WORKDIR /var/www/html
 
-# Установка зависимостей, включая Xdebug
+# Установка зависимостей, включая Xdebug, Redis и Curl
 RUN apk update && apk add --no-cache \
     mysql-client \
     git \
@@ -14,13 +14,13 @@ RUN apk update && apk add --no-cache \
     build-base \
     $PHPIZE_DEPS \
     linux-headers \
+    curl-dev \
     \
-    && pecl install xdebug \
+    && pecl install xdebug redis \
     \
-    && docker-php-ext-install pdo pdo_mysql mysqli \
+    && docker-php-ext-install pdo pdo_mysql mysqli curl \
     \
-    # УДАЛЯЕМ ИНСТРУМЕНТЫ СБОРКИ, ЧТОБЫ УМЕНЬШИТЬ РАЗМЕР ОБРАЗА \
-    && apk del build-base $PHPIZE_DEPS \
+    && apk del build-base $PHPIZE_DEPS linux-headers curl-dev \
     \
     && rm -rf /var/cache/apk/*
 
