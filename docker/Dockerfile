@@ -20,6 +20,8 @@ RUN apk update && apk add --no-cache \
     \
     && docker-php-ext-install pdo pdo_mysql mysqli curl \
     \
+    && docker-php-ext-enable redis \
+    \
     && apk del build-base $PHPIZE_DEPS linux-headers curl-dev \
     \
     && rm -rf /var/cache/apk/*

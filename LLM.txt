@@ -1,3 +1,2218 @@
+Переходим к новому проекту. Нужно переделать файлы docker-compose.yml, Dockerfile так, чтобы: 1. Вместо PostgreSQL в проекте использовался MySQL 2. Название базы данных - news 3. Переменные окружения из .env файла и файлов конфига контейнеров и самих контейнеров начинались не с POSTGRES_ а с DB_
+
+Отлично, давайте адаптируем конфигурацию для перехода с PostgreSQL на MySQL.
+
+Вам нужно будет обновить docker-compose.yml для определения MySQL-сервиса и его переменных, а также, возможно, изменить Dockerfile вашего PHP-FPM, если там были специфичные для PostgreSQL пакеты.
+
+🛠️ 1. Обновление docker-compose.yml
+Замените старый сервис БД на MySQL и используйте префикс DB_. Я предполагаю, что ваш старый сервис назывался loan_api_db.
+
+YAML
+version: '3.8'
+
+services:
+  # ----------------------------------------------------
+  # 1. СЕРВИС MySQL
+  # ----------------------------------------------------
+  db:
+    image: mysql:8.0 # Используем официальный образ MySQL
+    container_name: news_db
+    restart: always
+    environment:
+      # Заменяем POSTGRES_ на DB_
+      - MYSQL_ROOT_PASSWORD=${DB_PASSWORD} # Пароль для root (нужен для инициализации)
+      - MYSQL_DATABASE=${DB_NAME}          # Название базы данных (news)
+      - MYSQL_USER=${DB_USER}              # Пользователь базы данных
+      - MYSQL_PASSWORD=${DB_PASSWORD}      # Пароль пользователя базы данных
+
+      # Переменные для PHP/Yii2
+      - DB_HOST=db
+      - DB_NAME=${DB_NAME}
+      - DB_USER=${DB_USER}
+      - DB_PASSWORD=${DB_PASSWORD}
+
+    volumes:
+      # Название тома для постоянного хранения данных
+      - news_mysql_data:/var/lib/mysql
+
+    # Проверка здоровья
+    healthcheck:
+      test: ["CMD", "mysqladmin" ,"ping", "-h", "localhost"]
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+
+  # ----------------------------------------------------
+  # 2. СЕРВИС PHP-FPM (ПРИМЕР)
+  # ----------------------------------------------------
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: news_app
+    restart: always
+    depends_on:
+      db:
+        condition: service_healthy # Зависим от нового статуса БД
+    environment:
+      # Настройки Yii2/PHP
+      - YII_ENV=${YII_ENV}
+      - YII_DEBUG=${YII_DEBUG}
+
+      # Подключение к MySQL
+      - DB_HOST=db
+      - DB_NAME=${DB_NAME}
+      - DB_USER=${DB_USER}
+      - DB_PASSWORD=${DB_PASSWORD}
+    volumes:
+      - ./app:/app
+      # ...
+
+# ----------------------------------------------------
+# ТОМА
+# ----------------------------------------------------
+volumes:
+  news_mysql_data: # Новый именованный том для MySQL
+  # ...
+🛠️ 2. Обновление .env файла
+В вашем .env файле необходимо изменить префиксы с POSTGRES_ на DB_ и установить имя базы данных news.
+
+Фрагмент кода
+# news/.env
+YII_ENV=dev
+YII_DEBUG=true
+
+# Настройки базы данных (MySQL)
+DB_HOST=db
+DB_NAME=news           # <--- НОВОЕ НАЗВАНИЕ БАЗЫ ДАННЫХ
+DB_USER=news_user
+DB_PASSWORD=secret_password_here
+
+# ... остальные переменные
+🛠️ 3. Обновление Dockerfile PHP-FPM
+Если в вашем старом Dockerfile для PHP-FPM были установлены специфические расширения для PostgreSQL (например, pdo_pgsql или pgsql), их нужно заменить на расширения MySQL (pdo_mysql и mysqli).
+
+Dockerfile
+# Dockerfile (фрагмент для PHP-FPM)
+
+# ... (Базовый образ PHP) ...
+
+RUN apt-get update && apt-get install -y \
+    # Удаляем расширения PostgreSQL и добавляем MySQL
+    # Если вы используете docker-php-ext-install, то:
+    docker-php-ext-install pdo_mysql mysqli && \
+    # ... другие расширения
+
+# ...
+🛠️ 4. Обновление Конфигурации Yii2
+В файле конфигурации базы данных Yii2 (обычно config/db.php) необходимо использовать новый драйвер и новые переменные окружения:
+
+PHP
+// config/db.php
+$host = getenv('DB_HOST');
+$name = getenv('DB_NAME');
+
+return [
+    'class' => 'yii\db\Connection',
+    // ❗️ Меняем 'pgsql' (PostgreSQL) на 'mysql'
+    'dsn' => "mysql:host=$host;dbname=$name",
+
+    // Новые переменные
+    'username' => getenv('DB_USER'),
+    'password' => getenv('DB_PASSWORD'),
+    'charset' => 'utf8mb4',
+];
+Приложил файлы конфигов контейнеров - переделай их
+
+Выполняю переделку ваших конфигурационных файлов для перехода на MySQL, установки имени базы данных news и использования префикса DB_ для переменных окружения.
+
+Вот измененные файлы docker-compose.yml и Dockerfile.
+
+1. ⚙️ Измененный docker-compose.yml
+Основные изменения:
+
+Сервис db теперь использует образ mysql:8.0.
+
+Переменные окружения для MySQL (обязательные для инициализации) установлены с префиксом MYSQL_ и получают значения от DB_ переменных.
+
+Имя контейнера и тома изменены на news_db и mysql_data.
+
+Проверка здоровья (healthcheck) адаптирована для MySQL.
+
+Переменные DB_NAME, DB_USER и DB_PASSWORD добавлены в окружение php-fpm для явного доступа.
+
+YAML
+version: '3.8'
+
+services:
+  nginx:
+    image: nginx:1.19-alpine
+    container_name: news_nginx # Изменено имя контейнера
+    restart: always
+    ports:
+      - "80:80"
+    volumes:
+      - ./app:/app
+      - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf
+    depends_on:
+      - php-fpm
+    networks:
+      - app-network
+
+  php-fpm:
+    build:
+      context: ./docker
+      args:
+        - YII_ENV=${YII_ENV}
+    container_name: news_app # Изменено имя контейнера
+    restart: always
+    volumes:
+      - ./app:/app
+      - ./.env:/app/.env
+      - app_runtime:/app/runtime
+      - app_web_assets:/app/web/assets
+    environment:
+      - YII_ENV=${YII_ENV}
+      - PHP_MAX_EXECUTION_TIME=300
+      # ❗️ НОВЫЕ ПЕРЕМЕННЫЕ ДЛЯ ПОДКЛЮЧЕНИЯ К MySQL
+      - DB_HOST=db
+      - DB_NAME=${DB_NAME}
+      - DB_USER=${DB_USER}
+      - DB_PASSWORD=${DB_PASSWORD}
+      # ----------------------------------------------
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - app-network
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # Указываем entrypoint, отключая скрипт образа
+    entrypoint: /bin/bash
+    # Передаем 'command:' как аргумент для /bin/bash
+    command:
+      - "-c"
+      - |
+        echo '>>> (1/6) Script started.';
+        echo '>>> (2/6) Running composer install...';
+
+        if [ "$$YII_ENV" = "dev" ]; then
+          php -d memory_limit=-1 -d xdebug.mode=off /usr/local/bin/composer.phar install -v --no-interaction --prefer-dist --optimize-autoloader;
+        else
+          php -d memory_limit=-1 /usr/local/bin/composer.phar install -v --no-interaction --prefer-dist --optimize-autoloader --no-dev;
+        fi;
+
+        echo '>>> (3/6) Composer install finished.'
+
+        echo '>>> (4/6) Setting up permissions for runtime/assets...';
+        chown -R www-data:www-data /app/runtime /app/web/assets;
+        echo '>>> (5/6) Permissions set.'
+
+        echo '>>> (6/6) Running migrations...';
+        # Миграции теперь будут использовать DB_HOST/DB_NAME из окружения
+        php -d xdebug.mode=off /app/yii migrate --interactive=0;
+
+        echo '>>> Migrations complete. Starting PHP-FPM...';
+        exec php-fpm
+        "
+
+  db:
+    image: mysql:8.0 # ❗️ Смена образа на MySQL
+    container_name: news_db # Изменено имя контейнера
+    restart: always
+    environment:
+      # ❗️ Переменные MySQL, использующие префикс DB_ из .env
+      MYSQL_DATABASE: ${DB_NAME} # news
+      MYSQL_USER: ${DB_USER}
+      MYSQL_PASSWORD: ${DB_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD} # Обязателен для MySQL
+    ports:
+      - "3306:3306" # Порт по умолчанию для MySQL
+    volumes:
+      - mysql_data:/var/lib/mysql # Изменено имя тома
+    networks:
+      - app-network
+    healthcheck:
+      # ❗️ Проверка здоровья для MySQL
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+networks:
+  app-network:
+    driver: bridge
+
+volumes:
+  mysql_data: # Изменено имя тома
+  app_runtime:
+  app_web_assets:
+2. 📝 Измененный Dockerfile
+Вам нужно удалить установку зависимостей PostgreSQL (libpq-dev, pdo_pgsql, pgsql) и заменить их на зависимости MySQL (pdo_mysql, mysqli).
+
+Dockerfile
+FROM yiisoftware/yii2-php:8.2-fpm
+
+RUN apt-get update
+
+# ❗️ Удалена установка PostgreSQL-зависимостей.
+# Добавлена установка MySQL-зависимостей:
+RUN apt-get install -y default-mysql-client \
+    && docker-php-ext-install pdo pdo_mysql mysqli
+
+# Объявляем аргумент, который придет из docker-compose.yml
+ARG YII_ENV
+
+# Копируем конфиг. Он будет удален, если YII_ENV != dev
+COPY xdebug.ini /usr/local/etc/php/conf.d/99-xdebug.ini
+
+# Устанавливаем Xdebug ИЛИ удаляем его конфиг
+RUN if [ "$YII_ENV" = "dev" ]; then \
+      docker-php-ext-enable xdebug; \
+    else \
+      rm /usr/local/etc/php/conf.d/99-xdebug.ini; \
+    fi
+3. 🔑 Требуемые изменения в файле .env и config/db.php
+Чтобы новая конфигурация заработала, не забудьте:
+
+Обновить файл .env (в корне проекта) с новыми префиксами и именем БД:
+
+Фрагмент кода
+DB_NAME=news
+DB_USER=ваш_пользователь
+DB_PASSWORD=ваш_пароль
+# DB_HOST=db (остается по умолчанию)
+Обновить конфигурацию Yii2 (обычно config/db.php), чтобы она использовала драйвер mysql:
+
+PHP
+return [
+    'class' => 'yii\db\Connection',
+    // ❗️ Изменено с 'pgsql' на 'mysql'
+    'dsn' => 'mysql:host=' . getenv('DB_HOST') . ';dbname=' . getenv('DB_NAME'),
+    'username' => getenv('DB_USER'),
+    'password' => getenv('DB_PASSWORD'),
+    'charset' => 'utf8mb4',
+];
+из новых конфигов контейнеров убери все места использования папки app - она не будет использоваться в проекте
+
+Это серьезное изменение архитектуры, поскольку вы полностью отказываетесь от монтирования кода с хоста (Bind Mounts). Теперь код проекта должен быть встроен (скопирован) в образ на этапе сборки.
+
+Я переделал docker-compose.yml и Dockerfile для MySQL, убрав все ссылки на папку /app и установив новую рабочую директорию в контейнере: /var/www/html.
+
+1. ⚙️ Измененный docker-compose.yml
+Удалены все тома, ссылающиеся на ./app или /app.
+
+Контекст сборки php-fpm изменен на корень проекта (.) для копирования файлов.
+
+Все внутренние пути (runtime, assets, yii) в секции command изменены на /var/www/html.
+
+YAML
+version: '3.8'
+
+services:
+  nginx:
+    image: nginx:1.19-alpine
+    container_name: news_nginx
+    restart: always
+    ports:
+      - "80:80"
+    volumes:
+      # Оставляем только монтирование конфига Nginx, т.к. код теперь встроен в образ PHP-FPM
+      - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf
+    depends_on:
+      - php-fpm
+    networks:
+      - app-network
+
+  php-fpm:
+    build:
+      # ❗️ КЛЮЧЕВОЕ ИЗМЕНЕНИЕ: Контекст сборки — корень проекта
+      context: .
+      dockerfile: Dockerfile # Убедитесь, что Dockerfile теперь в корне или укажите путь
+      args:
+        - YII_ENV=${YII_ENV}
+    container_name: news_app
+    restart: always
+    volumes:
+      # ❗️ Заменены тома для app_runtime и app_web_assets на новую WORKDIR
+      - app_runtime:/var/www/html/runtime
+      - app_web_assets:/var/www/html/web/assets
+    environment:
+      - YII_ENV=${YII_ENV}
+      - PHP_MAX_EXECUTION_TIME=300
+      - DB_HOST=db
+      - DB_NAME=${DB_NAME}
+      - DB_USER=${DB_USER}
+      - DB_PASSWORD=${DB_PASSWORD}
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - app-network
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+    entrypoint: /bin/bash
+    command:
+      - "-c"
+      - |
+        echo '>>> (1/6) Script started.';
+        echo '>>> (2/6) Running composer install...';
+
+        if [ "$$YII_ENV" = "dev" ]; then
+          php -d memory_limit=-1 -d xdebug.mode=off /usr/local/bin/composer.phar install -v --no-interaction --prefer-dist --optimize-autoloader;
+        else
+          php -d memory_limit=-1 /usr/local/bin/composer.phar install -v --no-interaction --prefer-dist --optimize-autoloader --no-dev;
+        fi;
+
+        echo '>>> (3/6) Composer install finished.'
+
+        echo '>>> (4/6) Setting up permissions for runtime/assets...';
+        # ❗️ Изменен путь
+        chown -R www-data:www-data /var/www/html/runtime /var/www/html/web/assets;
+        echo '>>> (5/6) Permissions set.'
+
+        echo '>>> (6/6) Running migrations...';
+        # ❗️ Изменен путь
+        php -d xdebug.mode=off /var/www/html/yii migrate --interactive=0;
+
+        echo '>>> Migrations complete. Starting PHP-FPM...';
+        exec php-fpm
+        "
+
+  db:
+    image: mysql:8.0
+    container_name: news_db
+    restart: always
+    environment:
+      MYSQL_DATABASE: ${DB_NAME}
+      MYSQL_USER: ${DB_USER}
+      MYSQL_PASSWORD: ${DB_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD}
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+networks:
+  app-network:
+    driver: bridge
+
+volumes:
+  mysql_data:
+  app_runtime:
+  app_web_assets:
+2. 📝 Измененный Dockerfile
+Вам нужно явно скопировать весь код проекта (который раньше монтировался) в образ и установить новую рабочую директорию.
+
+Dockerfile
+FROM yiisoftware/yii2-php:8.2-fpm
+
+# ❗️ Устанавливаем новую рабочую директорию
+WORKDIR /var/www/html
+
+# ❗️ КОПИРУЕМ ВЕСЬ КОД ПРОЕКТА В ОБРАЗ
+# Это ключевой шаг, заменяющий монтирование ./app:/app
+COPY . /var/www/html
+
+RUN apt-get update
+
+# Установка зависимостей MySQL
+RUN apt-get install -y default-mysql-client \
+    && docker-php-ext-install pdo pdo_mysql mysqli
+
+# Объявляем аргумент, который придет из docker-compose.yml
+ARG YII_ENV
+
+# Копируем конфиг. Он будет удален, если YII_ENV != dev
+COPY xdebug.ini /usr/local/etc/php/conf.d/99-xdebug.ini
+
+# Устанавливаем Xdebug ИЛИ удаляем его конфиг
+RUN if [ "$YII_ENV" = "dev" ]; then \
+      docker-php-ext-enable xdebug; \
+    else \
+      rm /usr/local/etc/php/conf.d/99-xdebug.ini; \
+    fi
+⚠️ Важно:
+
+Код в образе: Теперь любое изменение кода требует пересборки образа (docker compose up --build), в отличие от Bind Mount, где изменения были мгновенными.
+
+Контекст: Убедитесь, что в docker-compose.yml вы правильно указали путь к Dockerfile (dockerfile: Dockerfile), и что context указан на корень проекта, откуда можно скопировать все файлы.
+
+убери runtime, assets, yii - фреймворк не используется
+
+Это отлично, что вы переходите на чистый PHP-проект! Поскольку вы больше не используете Yii2, можно значительно упростить конфигурацию, удалив все специфические для фреймворка элементы (runtime, assets, yii-миграции, логика Composer).
+
+Я переделал docker-compose.yml и Dockerfile на базе PHP-FPM с MySQL, убрав все ссылки на Yii2.
+
+1. ⚙️ Измененный docker-compose.yml
+Удалены все тома app_runtime и app_web_assets.
+
+Скрипт command упрощен до базового запуска php-fpm.
+
+Удалена переменная YII_ENV.
+
+YAML
+version: '3.8'
+
+services:
+  nginx:
+    image: nginx:1.19-alpine
+    container_name: news_nginx
+    restart: always
+    ports:
+      - "80:80"
+    volumes:
+      - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf
+    depends_on:
+      - php-fpm
+    networks:
+      - app-network
+
+  php-fpm:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      # ❗️ Аргумент YII_ENV удален
+    container_name: news_app
+    restart: always
+    volumes:
+      # ❗️ Удалены тома runtime и assets. Оставлен только .env
+      - ./.env:/var/www/html/.env
+    environment:
+      - PHP_MAX_EXECUTION_TIME=300
+      - DB_HOST=db
+      - DB_NAME=${DB_NAME}
+      - DB_USER=${DB_USER}
+      - DB_PASSWORD=${DB_PASSWORD}
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - app-network
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+    entrypoint: /bin/bash
+    command:
+      - "-c"
+      - |
+        echo '>>> Script started.';
+
+        # ❗️ Удалена вся логика, связанная с Composer, chown и миграциями (Yii)
+
+        echo '>>> Starting PHP-FPM...';
+        exec php-fpm # Запускаем основной процесс
+        "
+
+  db:
+    image: mysql:8.0
+    container_name: news_db
+    restart: always
+    environment:
+      MYSQL_DATABASE: ${DB_NAME}
+      MYSQL_USER: ${DB_USER}
+      MYSQL_PASSWORD: ${DB_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD}
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+networks:
+  app-network:
+    driver: bridge
+
+volumes:
+  mysql_data:
+  # ❗️ Удалены глобальные определения томов app_runtime и app_web_assets
+2. 📝 Измененный Dockerfile
+Базовый образ изменен на чистый PHP-FPM (php:8.2-fpm-alpine).
+
+Удалена вся логика, связанная с YII_ENV и Xdebug.
+
+Добавлены необходимые утилиты (mysql-client, git) для работы в контейнере.
+
+Dockerfile
+# ❗️ Смена базового образа на чистый PHP-FPM (Alpine - для минимального размера)
+FROM php:8.2-fpm-alpine
+
+# ❗️ Устанавливаем рабочую директорию
+WORKDIR /var/www/html
+
+# ❗️ КОПИРУЕМ ВЕСЬ КОД ПРОЕКТА В ОБРАЗ
+COPY . /var/www/html
+
+RUN apk update && apk add --no-cache \
+    mysql-client \
+    git \
+    # Добавьте сюда другие утилиты, если они нужны вашему приложению (например, curl)
+    && rm -rf /var/cache/apk/*
+
+# Установка зависимостей MySQL
+# Убедитесь, что php-dev установлен для docker-php-ext-install
+RUN apk add --no-cache $PHPIZE_DEPS \
+    && docker-php-ext-install pdo pdo_mysql mysqli \
+    && apk del $PHPIZE_DEPS
+
+# ❗️ Удалены все ARG YII_ENV и логика Xdebug
+верни запуск composer на старте контейнера php-fpm - он должен обновлять зависимости при запуске контейнера
+
+Отлично! Я восстанавливаю логику запуска Composer в контейнере php-fpm при его старте, чтобы каждый раз обновлять зависимости.
+
+Поскольку мы больше не используем Yii2, я адаптировал логику Composer:
+
+Вернул переменную окружения YII_ENV для разделения установки зависимостей (с --no-dev или без).
+
+Удалил логику, специфичную для Yii2 (yii migrate, runtime/assets).
+
+Добавил установку Composer в Dockerfile.
+
+1. ⚙️ Обновленный docker-compose.yml
+Я вернул переменную YII_ENV в environment и вставил команду composer install с проверкой окружения обратно в секцию command.
+
+YAML
+version: '3.8'
+
+services:
+  nginx:
+    image: nginx:1.19-alpine
+    container_name: news_nginx
+    restart: always
+    ports:
+      - "80:80"
+    volumes:
+      - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf
+    depends_on:
+      - php-fpm
+    networks:
+      - app-network
+
+  php-fpm:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: news_app
+    restart: always
+    volumes:
+      - ./.env:/var/www/html/.env
+    environment:
+      # ❗️ ВОЗВРАЩЕНА переменная для Composer (dev/prod)
+      - YII_ENV=${YII_ENV}
+      - PHP_MAX_EXECUTION_TIME=300
+      - DB_HOST=db
+      - DB_NAME=${DB_NAME}
+      - DB_USER=${DB_USER}
+      - DB_PASSWORD=${DB_PASSWORD}
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - app-network
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+    entrypoint: /bin/bash
+    command:
+      - "-c"
+      - |
+        echo '>>> (1/3) Script started.';
+
+        echo '>>> (2/3) Running composer install...';
+
+        # ❗️ ВОЗВРАЩЕНА ЛОГИКА COMPOSER
+        if [ "$$YII_ENV" = "dev" ]; then
+          # Установка для разработки (включая dev-зависимости)
+          composer install -v --no-interaction --prefer-dist --optimize-autoloader;
+        else
+          # Установка для продакшена (исключая dev-зависимости)
+          composer install -v --no-interaction --prefer-dist --optimize-autoloader --no-dev;
+        fi;
+
+        echo '>>> (3/3) Composer install finished. Starting PHP-FPM...';
+        exec php-fpm
+        "
+
+  db:
+    image: mysql:8.0
+    container_name: news_db
+    restart: always
+    environment:
+      MYSQL_DATABASE: ${DB_NAME}
+      MYSQL_USER: ${DB_USER}
+      MYSQL_PASSWORD: ${DB_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD}
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+networks:
+  app-network:
+    driver: bridge
+
+volumes:
+  mysql_data:
+2. 📝 Обновленный Dockerfile
+Вам нужно установить Composer глобально внутри образа, чтобы он был доступен по команде composer.
+
+Dockerfile
+FROM php:8.2-fpm-alpine
+
+# ❗️ Устанавливаем Composer глобально
+RUN curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer
+
+# Устанавливаем рабочую директорию
+WORKDIR /var/www/html
+
+# КОПИРУЕМ ВЕСЬ КОД ПРОЕКТА В ОБРАЗ
+COPY . /var/www/html
+
+RUN apk update && apk add --no-cache \
+    mysql-client \
+    git \
+    # Добавляем необходимые утилиты
+    && rm -rf /var/cache/apk/*
+
+# Установка зависимостей MySQL
+RUN apk add --no-cache $PHPIZE_DEPS \
+    && docker-php-ext-install pdo pdo_mysql mysqli \
+    && apk del $PHPIZE_DEPS
+нужно добавить xdebug при запуске контейнеров в режиме 'prod'
+
+Выполняю изменение конфигурационных файлов. Поскольку вы явно запросили включение Xdebug в режиме 'prod', логика условной сборки в Dockerfile изменена на противоположную: теперь Xdebug будет включаться, если окружение не равно 'dev'.
+
+Я также удалил флаг -d xdebug.mode=off из команды composer install в режиме 'dev', чтобы избежать конфликтов при ручном управлении режимами.
+
+1. 📝 Обновленный Dockerfile
+В Dockerfile мы добавили установку Xdebug и изменили условие его включения.
+
+Dockerfile
+FROM php:8.2-fpm-alpine
+
+# Устанавливаем Composer глобально
+RUN curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer
+
+# Устанавливаем рабочую директорию
+WORKDIR /var/www/html
+
+# КОПИРУЕМ ВЕСЬ КОД ПРОЕКТА В ОБРАЗ
+COPY . /var/www/html
+
+# Установка зависимостей, включая Xdebug
+RUN apk update && apk add --no-cache \
+    mysql-client \
+    git \
+    # Необходимые зависимости для pecl
+    autoconf \
+    # ❗️ Установка Xdebug
+    && pecl install xdebug \
+    && rm -rf /var/cache/apk/*
+
+# Установка зависимостей MySQL
+RUN apk add --no-cache $PHPIZE_DEPS \
+    && docker-php-ext-install pdo pdo_mysql mysqli \
+    && apk del $PHPIZE_DEPS
+
+# ❗️ ЛОГИКА XDEBUG: Включаем Xdebug, если YII_ENV НЕ 'dev' (т.е., 'prod')
+ARG YII_ENV
+
+# Предполагаем, что у вас есть файл xdebug.ini в контексте сборки
+COPY xdebug.ini /usr/local/etc/php/conf.d/99-xdebug.ini
+
+# ❗️ УСЛОВИЕ ИЗМЕНЕНО: Включаем, если YII_ENV - 'prod'.
+RUN if [ "$YII_ENV" != "dev" ]; then \
+      # Если 'prod', включаем расширение
+      docker-php-ext-enable xdebug; \
+    else \
+      # Если 'dev', удаляем INI-файл, чтобы Xdebug не мешал
+      rm /usr/local/etc/php/conf.d/99-xdebug.ini; \
+    fi
+2. ⚙️ Обновленный docker-compose.yml
+В docker-compose.yml мы убрали флаг -d xdebug.mode=off из команды composer install, так как в режиме 'prod' Xdebug теперь должен быть активен (согласно вашему запросу).
+
+YAML
+version: '3.8'
+
+services:
+  nginx:
+    image: nginx:1.19-alpine
+    container_name: news_nginx
+    restart: always
+    ports:
+      - "80:80"
+    volumes:
+      - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf
+    depends_on:
+      - php-fpm
+    networks:
+      - app-network
+
+  php-fpm:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        - YII_ENV=${YII_ENV}
+    container_name: news_app
+    restart: always
+    volumes:
+      - ./.env:/var/www/html/.env
+    environment:
+      - YII_ENV=${YII_ENV}
+      - PHP_MAX_EXECUTION_TIME=300
+      - DB_HOST=db
+      - DB_NAME=${DB_NAME}
+      - DB_USER=${DB_USER}
+      - DB_PASSWORD=${DB_PASSWORD}
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - app-network
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+    entrypoint: /bin/bash
+    command:
+      - "-c"
+      - |
+        echo '>>> (1/3) Script started.';
+
+        echo '>>> (2/3) Running composer install...';
+
+        if [ "$$YII_ENV" = "dev" ]; then
+          # ❗️ Флаг -d xdebug.mode=off удален
+          composer install -v --no-interaction --prefer-dist --optimize-autoloader;
+        else
+          composer install -v --no-interaction --prefer-dist --optimize-autoloader --no-dev;
+        fi;
+
+        echo '>>> (3/3) Composer install finished. Starting PHP-FPM...';
+        exec php-fpm
+        "
+
+  db:
+    image: mysql:8.0
+    container_name: news_db
+    restart: always
+    environment:
+      MYSQL_DATABASE: ${DB_NAME}
+      MYSQL_USER: ${DB_USER}
+      MYSQL_PASSWORD: ${DB_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD}
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+networks:
+  app-network:
+    driver: bridge
+
+volumes:
+  mysql_data:
+⚠️ Важное примечание
+Для того чтобы Xdebug работал в режиме 'prod', убедитесь, что ваш файл xdebug.ini (который вы копируете в образ) содержит соответствующие настройки:
+
+Ini, TOML
+; xdebug.ini
+xdebug.mode=debug
+xdebug.start_with_request=yes
+xdebug.client_host=host.docker.internal
+я ошибся. нужно добавить xdebug при запуске контейнеров в режиме 'dev'
+
+Принято. Это стандартная и безопасная практика.
+
+Я возвращаю логику условной сборки и запуска Xdebug к стандартному поведению: включаем Xdebug только для режима 'dev' и полностью отключаем его для 'prod', чтобы избежать накладных расходов и угроз безопасности на продакшене.
+
+1. 📝 Обновленный Dockerfile
+Логика Xdebug возвращена к исходной, но с исправленными командами для чистого PHP/Composer-проекта.
+
+Dockerfile
+FROM php:8.2-fpm-alpine
+
+# Устанавливаем Composer глобально
+RUN curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer
+
+# Устанавливаем рабочую директорию
+WORKDIR /var/www/html
+
+# КОПИРУЕМ ВЕСЬ КОД ПРОЕКТА В ОБРАЗ
+COPY . /var/www/html
+
+# Установка зависимостей, включая Xdebug
+RUN apk update && apk add --no-cache \
+    mysql-client \
+    git \
+    autoconf \
+    && pecl install xdebug \
+    && rm -rf /var/cache/apk/*
+
+# Установка зависимостей MySQL
+RUN apk add --no-cache $PHPIZE_DEPS \
+    && docker-php-ext-install pdo pdo_mysql mysqli \
+    && apk del $PHPIZE_DEPS
+
+# ❗️ ЛОГИКА XDEBUG: Включаем Xdebug только если YII_ENV - 'dev'
+ARG YII_ENV
+
+# Предполагаем, что у вас есть файл xdebug.ini в контексте сборки
+COPY xdebug.ini /usr/local/etc/php/conf.d/99-xdebug.ini
+
+# ❗️ УСЛОВИЕ ИЗМЕНЕНО: Включаем, только если YII_ENV == 'dev'.
+RUN if [ "$YII_ENV" = "dev" ]; then \
+      # Если 'dev', включаем расширение
+      docker-php-ext-enable xdebug; \
+    else \
+      # Если 'prod', удаляем INI-файл
+      rm /usr/local/etc/php/conf.d/99-xdebug.ini; \
+    fi
+2. ⚙️ Обновленный docker-compose.yml
+В секцию command сервиса php-fpm добавлен флаг -d xdebug.mode=off для режима 'prod' и убран для 'dev'. Это гарантирует, что даже если расширение Xdebug присутствует в образе (что технически уже не должно происходить из-за логики в Dockerfile), оно не будет активно влиять на производительность Composer.
+
+YAML
+version: '3.8'
+
+services:
+  nginx:
+    image: nginx:1.19-alpine
+    container_name: news_nginx
+    restart: always
+    ports:
+      - "80:80"
+    volumes:
+      - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf
+    depends_on:
+      - php-fpm
+    networks:
+      - app-network
+
+  php-fpm:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        - YII_ENV=${YII_ENV}
+    container_name: news_app
+    restart: always
+    volumes:
+      - ./.env:/var/www/html/.env
+    environment:
+      - YII_ENV=${YII_ENV}
+      - PHP_MAX_EXECUTION_TIME=300
+      - DB_HOST=db
+      - DB_NAME=${DB_NAME}
+      - DB_USER=${DB_USER}
+      - DB_PASSWORD=${DB_PASSWORD}
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - app-network
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+    entrypoint: /bin/bash
+    command:
+      - "-c"
+      - |
+        echo '>>> (1/3) Script started.';
+
+        echo '>>> (2/3) Running composer install...';
+
+        if [ "$$YII_ENV" = "dev" ]; then
+          # ❗️ В режиме 'dev' Xdebug включается, но не мешает Composer
+          composer install -v --no-interaction --prefer-dist --optimize-autoloader;
+        else
+          # ❗️ В режиме 'prod' Xdebug должен быть отключен
+          php -d xdebug.mode=off composer install -v --no-interaction --prefer-dist --optimize-autoloader --no-dev;
+        fi;
+
+        echo '>>> (3/3) Composer install finished. Starting PHP-FPM...';
+        exec php-fpm
+        "
+
+  db:
+    image: mysql:8.0
+    container_name: news_db
+    restart: always
+    environment:
+      MYSQL_DATABASE: ${DB_NAME}
+      MYSQL_USER: ${DB_USER}
+      MYSQL_PASSWORD: ${DB_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD}
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+networks:
+  app-network:
+    driver: bridge
+
+volumes:
+  mysql_data:
+нужно не копировать код проекта в образ php-fpm, а подключить volume
+
+Я обновил ваши конфигурационные файлы, чтобы отменить копирование кода проекта в образ php-fpm и подключить код с хост-машины через volume (Bind Mount).
+
+Это позволит вам моментально видеть изменения кода в контейнере без необходимости пересобирать образ.
+
+1. ⚙️ Обновленный docker-compose.yml
+Удалена необходимость в COPY: В сервис php-fpm добавлено монтирование всего текущего каталога (./) в рабочую директорию контейнера (/var/www/html).
+
+Удалено дублирующее монтирование: Убрано монтирование .env, так как оно включено в монтирование всего каталога.
+
+YAML
+version: '3.8'
+
+services:
+  nginx:
+    image: nginx:1.19-alpine
+    container_name: news_nginx
+    restart: always
+    ports:
+      - "80:80"
+    volumes:
+      - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf
+    depends_on:
+      - php-fpm
+    networks:
+      - app-network
+
+  php-fpm:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        - YII_ENV=${YII_ENV}
+    container_name: news_app
+    restart: always
+    volumes:
+      # ❗️ ДОБАВЛЕНО: Монтирование всего проекта с хоста
+      - ./:/var/www/html
+    environment:
+      - YII_ENV=${YII_ENV}
+      - PHP_MAX_EXECUTION_TIME=300
+      - DB_HOST=db
+      - DB_NAME=${DB_NAME}
+      - DB_USER=${DB_USER}
+      - DB_PASSWORD=${DB_PASSWORD}
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - app-network
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+    entrypoint: /bin/bash
+    command:
+      - "-c"
+      - |
+        echo '>>> (1/3) Script started.';
+
+        echo '>>> (2/3) Running composer install...';
+
+        # ❗️ Важно: Composer будет устанавливать зависимости в примонтированный каталог
+        if [ "$$YII_ENV" = "dev" ]; then
+          composer install -v --no-interaction --prefer-dist --optimize-autoloader;
+        else
+          php -d xdebug.mode=off composer install -v --no-interaction --prefer-dist --optimize-autoloader --no-dev;
+        fi;
+
+        echo '>>> (3/3) Composer install finished. Starting PHP-FPM...';
+        exec php-fpm
+        "
+
+  db:
+    image: mysql:8.0
+    container_name: news_db
+    restart: always
+    environment:
+      MYSQL_DATABASE: ${DB_NAME}
+      MYSQL_USER: ${DB_USER}
+      MYSQL_PASSWORD: ${DB_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD}
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+networks:
+  app-network:
+    driver: bridge
+
+volumes:
+  mysql_data:
+2. 📝 Обновленный Dockerfile
+Удалена команда COPY . /var/www/html, так как код теперь монтируется.
+
+Dockerfile
+FROM php:8.2-fpm-alpine
+
+# Устанавливаем Composer глобально
+RUN curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer
+
+# Устанавливаем рабочую директорию
+WORKDIR /var/www/html
+
+# ❗️ КОПИРОВАНИЕ КОДА ПРОЕКТА УДАЛЕНО, ТАК КАК ИСПОЛЬЗУЕТСЯ VOLUME
+
+# Установка зависимостей, включая Xdebug
+RUN apk update && apk add --no-cache \
+    mysql-client \
+    git \
+    autoconf \
+    && pecl install xdebug \
+    && rm -rf /var/cache/apk/*
+
+# Установка зависимостей MySQL
+RUN apk add --no-cache $PHPIZE_DEPS \
+    && docker-php-ext-install pdo pdo_mysql mysqli \
+    && apk del $PHPIZE_DEPS
+
+# Логика XDEBUG
+ARG YII_ENV
+
+# Предполагаем, что у вас есть файл xdebug.ini в контексте сборки
+COPY xdebug.ini /usr/local/etc/php/conf.d/99-xdebug.ini
+
+# ❗️ Включаем Xdebug только если YII_ENV == 'dev'
+RUN if [ "$YII_ENV" = "dev" ]; then \
+      docker-php-ext-enable xdebug; \
+    else \
+      rm /usr/local/etc/php/conf.d/99-xdebug.ini; \
+    fi
+зачем эти строки в .yml файле? - DB_HOST=db
+
+- DB_NAME=${DB_NAME}
+
+- DB_USER=${DB_USER}
+
+- DB_PASSWORD=${DB_PASSWORD}
+
+Эти строки в секции environment сервиса php-fpm (или app) в файле docker-compose.yml необходимы для того, чтобы ваше PHP-приложение могло успешно подключиться к базе данных MySQL.
+
+Они выполняют две ключевые функции:
+
+🔑 1. Передача настроек подключения в PHP-приложение
+Эти переменные окружения — DB_HOST, DB_NAME, DB_USER, и DB_PASSWORD — являются универсальным способом передачи конфигурационных данных из Docker Compose внутрь работающего контейнера php-fpm.
+
+DB_HOST=db: Это критически важно. Это не IP-адрес хоста, а имя сервиса базы данных (db), определенное в docker-compose.yml. Docker Compose автоматически настраивает внутреннюю сеть (app-network) так, чтобы контейнер php-fpm мог найти контейнер базы данных, используя его имя сервиса (db) в качестве хоста.
+
+DB_NAME / DB_USER / DB_PASSWORD: Ваше PHP-приложение (например, Yii2, Laravel, Symfony или чистый PHP) считывает эти значения (обычно с помощью функции getenv() или через библиотеку dotenv) для формирования строки подключения (DSN) к базе данных.
+
+Без этих переменных, когда ваше PHP-приложение попытается подключиться к БД, оно не будет знать, какой хост, имя базы данных или учетные данные использовать, что приведет к ошибке подключения.
+
+2. 📝 Использование переменных из .env
+Обратите внимание, что значения для DB_NAME, DB_USER и DB_PASSWORD берутся из выражения ${DB_NAME} (и аналогичных).
+
+Это механизм интерполяции переменных окружения в Docker Compose.
+
+Docker Compose ищет эти переменные (например, DB_NAME=news) в файле .env (который находится рядом с docker-compose.yml) и подставляет их реальные значения в конфигурацию контейнера.
+
+Таким образом, вы централизованно храните секреты и настройки в .env, но делаете их доступными для PHP-кода в контейнере php-fpm через секцию environment.
+
+мой php-код будет использовать настройки из .env - файла напрямую
+
+Конечно. Если ваше PHP-приложение использует библиотеку для чтения файла .env напрямую (например, vlucas/phpdotenv), то дублирование этих переменных в секции environment контейнера php-fpm действительно не требуется.
+
+Я убрал переменные окружения, связанные с базой данных (DB_HOST, DB_NAME, DB_USER, DB_PASSWORD), из сервиса php-fpm.
+
+⚙️ Обновленный docker-compose.yml
+Обратите внимание, что DB_HOST=db все равно потребуется в файле .env вашего проекта, так как это DNS-имя контейнера, которое должно использовать ваше приложение для подключения к MySQL.
+
+YAML
+version: '3.8'
+
+services:
+  nginx:
+    image: nginx:1.19-alpine
+    container_name: news_nginx
+    restart: always
+    ports:
+      - "80:80"
+    volumes:
+      - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf
+    depends_on:
+      - php-fpm
+    networks:
+      - app-network
+
+  php-fpm:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        - YII_ENV=${YII_ENV}
+    container_name: news_app
+    restart: always
+    volumes:
+      - ./:/var/www/html
+    environment:
+      # Оставлены только переменные, необходимые для логики Docker/Composer
+      - YII_ENV=${YII_ENV}
+      - PHP_MAX_EXECUTION_TIME=300
+      # ❗️ ПЕРЕМЕННЫЕ DB_... УДАЛЕНЫ
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - app-network
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+    entrypoint: /bin/bash
+    command:
+      - "-c"
+      - |
+        echo '>>> (1/3) Script started.';
+
+        echo '>>> (2/3) Running composer install...';
+
+        if [ "$$YII_ENV" = "dev" ]; then
+          composer install -v --no-interaction --prefer-dist --optimize-autoloader;
+        else
+          php -d xdebug.mode=off composer install -v --no-interaction --prefer-dist --optimize-autoloader --no-dev;
+        fi;
+
+        echo '>>> (3/3) Composer install finished. Starting PHP-FPM...';
+        exec php-fpm
+        "
+
+  db:
+    image: mysql:8.0
+    container_name: news_db
+    restart: always
+    environment:
+      # Переменные для инициализации MySQL (должны быть здесь)
+      MYSQL_DATABASE: ${DB_NAME}
+      MYSQL_USER: ${DB_USER}
+      MYSQL_PASSWORD: ${DB_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD}
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+networks:
+  app-network:
+    driver: bridge
+
+volumes:
+  mysql_data:
+ошибка при сборке контейнера php-fpm - 92.57 checking for pkg-config... no
+
+92.57 checking for cc... no
+
+92.57 checking for gcc... no
+
+92.57 configure: error: in '/tmp/pear/temp/pear-build-defaultuserbjHGBh/xdebug-3.4.7':
+
+92.57 configure: error: no acceptable C compiler found in $PATH
+
+92.57 See 'config.log' for more details
+
+92.59 ERROR: `/tmp/pear/temp/xdebug/configure --with-php-config=/usr/local/bin/php-config' failed
+
+------
+
+failed to solve: process "/bin/sh -c apk update && apk add --no-cache     mysql-client     git     autoconf     && pecl install xdebug     && rm -rf /var/cache/apk/*" did not complete successfully: exit code: 1
+
+Это классическая ошибка компиляции в окружении Alpine Linux.
+
+Ошибка configure: error: no acceptable C compiler found in $PATH возникает, потому что для компиляции и установки PHP-расширений через pecl (в вашем случае, Xdebug) требуются инструменты сборки: компилятор GCC, утилита make и заголовочные файлы PHP. В минималистичных образах, таких как alpine, они отсутствуют.
+
+🛠️ Решение: Обновленный Dockerfile
+Вам нужно добавить пакет build-base (который содержит gcc и make) и $PHPIZE_DEPS (который содержит заголовки PHP) в команду apk add до команды pecl install, а затем удалить их, чтобы не увеличивать финальный размер образа.
+
+Я объединил шаги установки расширений в один блок RUN для лучшего кэширования.
+
+Dockerfile
+FROM php:8.2-fpm-alpine
+
+# Устанавливаем Composer глобально
+RUN curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer
+
+# Устанавливаем рабочую директорию
+WORKDIR /var/www/html
+
+# КОПИРОВАНИЕ КОДА ПРОЕКТА УДАЛЕНО, ТАК КАК ИСПОЛЬЗУЕТСЯ VOLUME
+
+# ❗️ Установка всех зависимостей и расширений в одном блоке RUN
+RUN apk update && apk add --no-cache \
+    mysql-client \
+    git \
+    autoconf \
+    # ❗️ ДОБАВЛЯЕМ ПАКЕТЫ ДЛЯ КОМПИЛЯЦИИ:
+    build-base \
+    $PHPIZE_DEPS \
+    \
+    && pecl install xdebug \
+    \
+    # Установка расширений MySQL
+    && docker-php-ext-install pdo pdo_mysql mysqli \
+    \
+    # ❗️ УДАЛЯЕМ ИНСТРУМЕНТЫ СБОРКИ, ЧТОБЫ УМЕНЬШИТЬ РАЗМЕР ОБРАЗА
+    && apk del build-base $PHPIZE_DEPS \
+    \
+    && rm -rf /var/cache/apk/*
+
+# Логика XDEBUG
+ARG YII_ENV
+
+# Предполагаем, что у вас есть файл xdebug.ini в контексте сборки
+COPY xdebug.ini /usr/local/etc/php/conf.d/99-xdebug.ini
+
+# Включаем Xdebug только если YII_ENV == 'dev'
+RUN if [ "$YII_ENV" = "dev" ]; then \
+      docker-php-ext-enable xdebug; \
+    else \
+      rm /usr/local/etc/php/conf.d/99-xdebug.ini; \
+    fi
+Теперь, когда вы запустите docker compose up --build, контейнер сможет успешно скомпилировать и установить Xdebug.
+
+новая ошибка - 331.6 checking for linux/rtnetlink.h... no
+
+331.6 configure: error: rtnetlink.h is required, install the linux-headers package: apk add --update linux-headers
+
+331.6 ERROR: `/tmp/pear/temp/xdebug/configure --with-php-config=/usr/local/bin/php-config' failed
+
+------
+
+failed to solve: process "/bin/sh -c apk update && apk add --no-cache     mysql-client     git     autoconf     build-base     $PHPIZE_DEPS
+
+&& pecl install xdebug         && docker-php-ext-install pdo pdo_mysql mysqli         && apk del build-base $PHPIZE_DEPS         && rm -rf /var/cache/apk/*" did not complete successfully: exit code: 1
+
+Эта ошибка компиляции возникает, потому что для установки Xdebug в минималистичном образе Alpine требуются не только компиляторы (build-base), но и заголовочные файлы ядра Linux (linux-headers).
+
+Я обновил ваш Dockerfile, добавив установку linux-headers перед компиляцией Xdebug и удалив их после, чтобы размер финального образа оставался минимальным.
+
+🛠️ Обновленный Dockerfile
+В блоке RUN добавлены и впоследствии удалены linux-headers.
+
+Dockerfile
+FROM php:8.2-fpm-alpine
+
+# Устанавливаем Composer глобально
+RUN curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer
+
+# Устанавливаем рабочую директорию
+WORKDIR /var/www/html
+
+# КОПИРОВАНИЕ КОДА ПРОЕКТА УДАЛЕНО, ТАК КАК ИСПОЛЬЗУЕТСЯ VOLUME
+
+# ❗️ Установка всех зависимостей и расширений в одном блоке RUN
+RUN apk update && apk add --no-cache \
+    mysql-client \
+    git \
+    autoconf \
+    build-base \
+    $PHPIZE_DEPS \
+    # ❗️ ДОБАВЛЕНЫ ЗАГОЛОВОЧНЫЕ ФАЙЛЫ ЯДРА:
+    linux-headers \
+    \
+    && pecl install xdebug \
+    \
+    # Установка расширений MySQL
+    && docker-php-ext-install pdo pdo_mysql mysqli \
+    \
+    # ❗️ УДАЛЕНИЕ ВСЕХ ИНСТРУМЕНТОВ СБОРКИ, включая linux-headers
+    && apk del build-base $PHPIZE_DEPS linux-headers \
+    \
+    && rm -rf /var/cache/apk/*
+
+# Логика XDEBUG
+ARG YII_ENV
+
+# Предполагаем, что у вас есть файл xdebug.ini в контексте сборки
+COPY xdebug.ini /usr/local/etc/php/conf.d/99-xdebug.ini
+
+# Включаем Xdebug только если YII_ENV == 'dev'
+RUN if [ "$YII_ENV" = "dev" ]; then \
+      docker-php-ext-enable xdebug; \
+    else \
+      rm /usr/local/etc/php/conf.d/99-xdebug.ini; \
+    fi
+Следующий шаг:
+Теперь, когда все необходимые зависимости для компиляции Xdebug учтены, запустите сборку еще раз:
+
+Bash
+docker compose up --build
+$PHPIZE_DEPS - что это такое?
+
+Переменная $PHPIZE_DEPS — это специальная переменная окружения, которая определена в официальных образах Docker для PHP (например, php:8.2-fpm-alpine).
+
+🛠️ Назначение $PHPIZE_DEPS
+$PHPIZE_DEPS содержит список всех системных зависимостей, которые необходимы для сборки и компиляции любого PHP-расширения из исходного кода.
+
+1. Состав
+Список обычно включает такие инструменты, как:
+
+autoconf: Утилита для генерации скриптов configure.
+
+make: Утилита для управления процессом сборки.
+
+gcc: Компилятор C (или часть пакета build-base в Alpine).
+
+Заголовочные файлы PHP (через утилиту phpize).
+
+2. Зачем она нужна
+Расширения, которые вы устанавливаете через pecl install (например, Xdebug) или docker-php-ext-install (например, pdo_mysql), часто требуют компиляции. Утилита phpize готовит среду для компиляции, но ей нужны перечисленные выше системные библиотеки.
+
+Вместо того чтобы вручную перечислять все эти зависимости в Dockerfile для каждого дистрибутива (Alpine, Debian), официальные образы PHP предоставляют их списком в переменной $PHPIZE_DEPS.
+
+3. Цикл установки в Dockerfile
+Именно поэтому в вашем Dockerfile команды установки и удаления выглядят так:
+
+Установка: apk add build-base $PHPIZE_DEPS ...
+
+Мы устанавливаем все необходимые системные инструменты для компиляции.
+
+Компиляция: pecl install xdebug
+
+Сборка расширения происходит успешно.
+
+Удаление: apk del build-base $PHPIZE_DEPS ...
+
+Мы удаляем все инструменты сборки. Они нужны только для компиляции и не нужны для работы приложения, поэтому их удаление существенно уменьшает размер финального образа контейнера.
+
+завис процесс запуска контейнеров. Текст об ошибке -  ✔ Container news_db     Healthy                                                                                                              21.1s
+
+ - Container news_app    Starting                                                                                                             21.6s
+
+ ✔ Container news_nginx  Recreated                                                                                                             0.1s
+
+Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: exec: "/bin/bash": stat /bin/bash: no such file or directory: unknown
+
+🛑 Ошибка exec: "/bin/bash": stat /bin/bash: no such file or directory
+Эта ошибка является прямым следствием использования образа Alpine Linux (php:8.2-fpm-alpine).
+
+🔍 Причина проблемы
+Минималистичные образы Alpine Linux используют оболочку Ash (/bin/sh) и не включают популярную оболочку Bash (/bin/bash) по умолчанию, чтобы сохранить минимальный размер.
+
+Ваш контейнер news_app пытается запуститься, используя следующую конфигурацию в docker-compose.yml:
+
+YAML
+entrypoint: /bin/bash  # <-- Проблема здесь!
+command:
+  - "-c"
+  - |
+    ...
+Когда Docker пытается запустить /bin/bash в контейнере, он не находит этот файл, что приводит к сбою (no such file or directory).
+
+🛠️ Как это исправить
+Самое простое и корректное решение — использовать ту оболочку, которая гарантированно есть в образе Alpine: /bin/sh.
+
+Вам нужно изменить файл docker-compose.yml, заменив entrypoint в сервисе php-fpm:
+
+YAML
+# Фрагмент docker-compose.yml
+  php-fpm:
+    # ...
+    # ❗️ ИЗМЕНИТЬ ЗДЕСЬ
+    entrypoint: /bin/sh
+    command:
+      - "-c"
+      - |
+        echo '>>> (1/3) Script started.';
+        # ...
+🚀 Следующий шаг
+Измените строку entrypoint: /bin/bash на entrypoint: /bin/sh в секции php-fpm.
+
+Запустите контейнеры снова:
+
+Bash
+docker compose up -d
+composer не запустился в контейнере php-fpm. Log контейнера -  >>> (2/3) Running composer install...
+
+2025-11-11 14:57:34 Could not open input file: composer
+
+2025-11-11 14:57:34 >>> (3/3) Composer install finished. Starting PHP-FPM...
+
+Эта ошибка — Could not open input file: composer — возникла из-за того, что команда в секции command была написана неверно, и интерпретатор PHP пытается открыть файл с именем composer, а не запустить исполняемый файл Composer.
+
+🔍 Причина проблемы
+Проблема кроется в том, как вы пытаетесь передать настройки PHP (-d xdebug.mode=off) перед запуском Composer в режиме prod.
+
+В режиме prod ваша команда выглядела так (или очень похоже):
+
+Bash
+php -d xdebug.mode=off composer install ...
+Интерпретатор php ожидает, что после него идет путь к исполняемому PHP-скрипту, но находит слово composer. Поскольку Composer установлен как исполняемый файл (/usr/local/bin/composer), а не как PHP-скрипт в текущей директории, PHP не может найти файл composer и выдает ошибку.
+
+🛠️ Решение: Использование полного пути
+Самое надежное решение — использовать полный путь к исполняемому файлу Composer, который вы установили в Dockerfile (/usr/local/bin/composer), и убрать лишний префикс php -d..., который только запутывает команду.
+
+Xdebug уже правильно отключен для prod в Dockerfile (через удаление .ini файла), поэтому дополнительно отключать его в команде Composer не нужно.
+
+Я обновил секцию command в docker-compose.yml, используя полный путь /usr/local/bin/composer.
+
+⚙️ Обновленный docker-compose.yml
+Изменена только секция command сервиса php-fpm:
+
+YAML
+# Фрагмент docker-compose.yml
+  php-fpm:
+    # ...
+    entrypoint: /bin/sh
+    command:
+      - "-c"
+      - |
+        echo '>>> (1/3) Script started.';
+
+        echo '>>> (2/3) Running composer install...';
+
+        # ❗️ ИСПОЛЬЗУЕМ ПОЛНЫЙ ПУТЬ ДЛЯ НАДЕЖНОСТИ
+        if [ "$$YII_ENV" = "dev" ]; then
+          /usr/local/bin/composer install -v --no-interaction --prefer-dist --optimize-autoloader;
+        else
+          # Убран префикс php -d xdebug.mode=off
+          /usr/local/bin/composer install -v --no-interaction --prefer-dist --optimize-autoloader --no-dev;
+        fi;
+
+        echo '>>> (3/3) Composer install finished. Starting PHP-FPM...';
+        exec php-fpm
+        "
+    # ...
+После этих изменений Composer будет найден и успешно запущен. Не забудьте перезапустить контейнеры:
+
+Bash
+docker compose up -d
+Что не так с моим composer.json файлом? Ошибка: "./composer.json" does not match the expected JSON schema:
+
+   - name : Does not match the regex pattern ^[a-z0-9]([_.-]?[a-z0-9]+)*/[a-z0-9](([_.]|-{1,2})?[a-z0-9]+)*$
+
+Эта ошибка возникает из-за того, что значение поля name в вашем файле composer.json нарушает строгие правила именования, установленные Composer.
+
+🛑 Причина ошибки
+Поле "name" должно соответствовать формату vendor/package-name и следовать строгому регулярному выражению (^[a-z0-9](...)$), которое налагает следующие ограничения:
+
+Только строчные буквы (lowercase): Все буквы в имени должны быть строчными (a-z).
+
+Запрет пробелов: Пробелы в имени пакета запрещены. Для разделения слов используйте дефисы (-) или нижние подчеркивания (_).
+
+Ваше текущее имя: "ili/News RSS".
+
+Нарушения:
+
+Заглавная буква: Слово News начинается с заглавной буквы N.
+
+Пробел: Между News и RSS есть пробел.
+
+✅ Как исправить
+Вам нужно изменить значение поля name, приведя его к строчному формату без пробелов.
+
+Пример исправления:
+
+В файле composer.json измените:
+
+JSON
+  "name": "ili/News RSS",
+На один из следующих корректных вариантов:
+
+JSON
+  "name": "ili/news-rss",
+Или:
+
+JSON
+  "name": "ili/news_rss",
+После сохранения файла повторный запуск Composer пройдет успешно.
+
+Your requirements could not be resolved to an installable set of packages.
+
+
+
+  Problem 1
+
+    - Root composer.json requires PHP extension ext-redis * but it is missing from your system. Install or enable PHP's redis extension.
+
+Эта ошибка Composer — Root composer.json requires PHP extension ext-redis * but it is missing from your system — означает, что ваша конфигурация PHP-FPM не включает необходимое расширение Redis.
+
+Согласно вашему файлу composer.json, вы явно требуете расширение ext-redis. Поскольку Composer запускается внутри контейнера php-fpm, это расширение должно быть установлено в его Dockerfile.
+
+Ваш текущий Dockerfile устанавливает только расширения PostgreSQL.
+
+🛠️ Как исправить: Обновление Dockerfile
+Вам нужно добавить установку системной библиотеки Redis (Development Headers) и само PHP-расширение Redis (redis) в ваш Dockerfile.
+
+Обновите блок RUN в вашем Dockerfile следующим образом:
+
+Dockerfile
+FROM yiisoftware/yii2-php:8.2-fpm
+
+RUN apt-get update
+
+# ❗️ ДОБАВЛЕНА УСТАНОВКА REDIS
+RUN apt-get install -y libpq-dev libhiredis-dev \
+    && docker-php-ext-configure pgsql -with-pgsql=/usr/local/pgsql \
+    && docker-php-ext-install pdo pdo_pgsql pgsql redis
+
+# Объявляем аргумент, который придет из docker-compose.yml
+ARG YII_ENV
+# ... остальная часть файла без изменений
+Пояснение изменений:
+
+libhiredis-dev: Это системная библиотека, которая предоставляет заголовочные файлы, необходимые для компиляции расширения Redis на Debian-подобных системах.
+
+redis: Добавлен к списку расширений для docker-php-ext-install, что компилирует и включает расширение Redis для PHP.
+
+🚀 Следующий шаг
+После внесения изменений в Dockerfile, вам нужно пересобрать образ контейнера php-fpm, чтобы изменения вступили в силу:
+
+Bash
+docker compose up --build -d
+Исправь прилагаемый файл - добавь поддержку Redis
+
+Вы просите добавить поддержку Redis в приложенные конфигурационные файлы. Поскольку ваш Dockerfile использует образ Alpine, и вы требуете расширения ext-redis и ext-curl в composer.json, я обновлю оба файла:
+
+В Dockerfile будут добавлены системные зависимости и установка PHP-расширений redis и curl.
+
+В docker-compose.yml будет добавлен сервис redis и исправлена критическая ошибка entrypoint для Alpine.
+
+1. 📝 Обновленный Dockerfile (с Redis и Curl)
+Я добавил необходимые системные библиотеки (libcurl) и включил установку расширений redis и curl с помощью pecl и docker-php-ext-install.
+
+Dockerfile
+FROM php:8.2-fpm-alpine
+
+# Устанавливаем Composer глобально
+RUN curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer
+
+# Устанавливаем рабочую директорию
+WORKDIR /var/www/html
+
+# Установка зависимостей, включая Xdebug, Redis и Curl
+RUN apk update && apk add --no-cache \
+    mysql-client \
+    git \
+    autoconf \
+    build-base \
+    $PHPIZE_DEPS \
+    linux-headers \
+    # ❗️ ДОБАВЛЕНИЕ ЗАВИСИМОСТИ CURL
+    libcurl \
+    \
+    # ❗️ УСТАНОВКА РАСШИРЕНИЙ
+    && pecl install xdebug redis \
+    \
+    # ❗️ ВКЛЮЧЕНИЕ РАСШИРЕНИЙ
+    && docker-php-ext-install pdo pdo_mysql mysqli curl \
+    \
+    # УДАЛЯЕМ ИНСТРУМЕНТЫ СБОРКИ, ЧТОБЫ УМЕНЬШИТЬ РАЗМЕР ОБРАЗА
+    && apk del build-base $PHPIZE_DEPS linux-headers \
+    \
+    && rm -rf /var/cache/apk/*
+
+# Логика XDEBUG
+ARG YII_ENV
+
+COPY xdebug.ini /usr/local/etc/php/conf.d/99-xdebug.ini
+
+# Включаем Xdebug только если YII_ENV == 'dev'
+RUN if [ "$YII_ENV" = "dev" ]; then \
+      docker-php-ext-enable xdebug; \
+    else \
+      rm /usr/local/etc/php/conf.d/99-xdebug.ini; \
+    fi
+2. ⚙️ Обновленный docker-compose.yml
+Я добавил новый сервис redis и установил зависимость от него в сервисе php-fpm. Также исправлена критическая ошибка entrypoint: /bin/bash на корректный для Alpine /bin/sh.
+
+YAML
+version: '3.8'
+services:
+  nginx:
+    image: nginx:1.19-alpine
+    container_name: loan_api_nginx
+    restart: always
+    ports:
+      - "80:80"
+    volumes:
+      - ./app:/app
+      - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf
+    depends_on:
+      - php-fpm
+    networks:
+      - app-network
+
+  php-fpm:
+    build:
+      context: ./docker
+      args:
+        - YII_ENV=${YII_ENV}
+    container_name: loan_api_app
+    restart: always
+    volumes:
+      - ./app:/app
+      - ./.env:/app/.env
+      - app_runtime:/app/runtime
+      - app_web_assets:/app/web/assets
+    environment:
+      - YII_ENV=${YII_ENV}
+      - PHP_MAX_EXECUTION_TIME=300
+    depends_on:
+      db:
+        condition: service_healthy
+      # ❗️ ДОБАВЛЕНИЕ ЗАВИСИМОСТИ ОТ REDIS
+      redis:
+        condition: service_started
+    networks:
+      - app-network
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # ❗️ ИСПРАВЛЕНИЕ: Alpine использует /bin/sh
+    entrypoint: /bin/sh
+    # Передаем 'command:' как аргумент для /bin/bash
+    # Используем формат списка и YAML-блок '|' для чистоты
+    command:
+      - "-c"
+      - |
+        echo '>>> (1/6) Script started.';
+        echo '>>> (2/6) Running composer install...';
+
+        if [ "$$YII_ENV" = "dev" ]; then
+          # Исправлена команда Composer для правильного запуска
+          /usr/local/bin/composer install -v --no-interaction --prefer-dist --optimize-autoloader;
+        else
+          /usr/local/bin/composer install -v --no-interaction --prefer-dist --optimize-autoloader --no-dev;
+        fi;
+
+        echo '>>> (3/6) Composer install finished.'
+
+        echo '>>> (4/6) Setting up permissions for runtime/assets...';
+        chown -R www-data:www-data /app/runtime /app/web/assets;
+        echo '>>> (5/6) Permissions set.'
+
+        echo '>>> (6/6) Running migrations...';
+        php -d xdebug.mode=off /app/yii migrate --interactive=0;
+
+        echo '>>> Migrations complete. Starting PHP-FPM...';
+        exec php-fpm
+        "
+
+  db:
+    image: postgres:13-alpine
+    container_name: loan_api_db
+    restart: always
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d loans"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # ❗️ ДОБАВЛЕНИЕ СЕРВИСА REDIS
+  redis:
+    image: redis:6-alpine
+    container_name: loan_api_redis
+    restart: always
+    ports:
+      - "6379:6379"
+    networks:
+      - app-network
+    # Простая проверка, что Redis запущен
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+networks:
+  app-network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  app_runtime:
+  app_web_assets:
+Важно: Убедитесь, что ваше PHP-приложение настроено на подключение к Redis по хосту redis (имя сервиса) и порту 6379.
+
+не запустился контейнер php-fpm. Вывод docker-compose -  checking for libcurl >= 7.29.0... no
+
+412.7 configure: error: Package requirements (libcurl >= 7.29.0) were not met:
+
+412.7
+
+412.7 Package 'libcurl' not found
+
+412.7
+
+412.7 Consider adjusting the PKG_CONFIG_PATH environment variable if you
+
+412.7 installed software in a non-standard prefix.
+
+412.7
+
+412.7 Alternatively, you may set the environment variables CURL_CFLAGS
+
+412.7 and CURL_LIBS to avoid the need to call pkg-config.
+
+412.7 See the pkg-config man page for more details.
+
+------
+
+failed to solve: process "/bin/sh -c apk update && apk add --no-cache     mysql-client     git     autoconf     build-base     $PHPIZE_DEPS     linu
+
+x-headers     libcurl         && pecl install xdebug redis         && docker-php-ext-install pdo pdo_mysql mysqli curl         && apk del build-base $PHPIZE_DEPS linux-headers         && rm -rf /var/cache/apk/*" did not complete successfully: exit code: 1
+
+Эта ошибка, configure: error: Package 'libcurl' not found, означает, что при компиляции PHP-расширения curl в образе Alpine системе не хватает заголовочных файлов и библиотек разработчика (development headers) для cURL.
+
+Вы установили библиотеку времени выполнения libcurl, но для компиляции расширения PHP требуется пакет curl-dev.
+
+Я обновил ваш Dockerfile, заменив libcurl на curl-dev и добавив его в список пакетов для удаления.
+
+🛠️ Обновленный Dockerfile (Исправление Curl)
+В блоке RUN пакет libcurl заменен на curl-dev и добавлен в список для удаления (apk del).
+
+Dockerfile
+FROM php:8.2-fpm-alpine
+
+# Устанавливаем Composer глобально
+RUN curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer
+
+# Устанавливаем рабочую директорию
+WORKDIR /var/www/html
+
+# КОПИРОВАНИЕ КОДА ПРОЕКТА УДАЛЕНО, ТАК КАК ИСПОЛЬЗУЕТСЯ VOLUME
+
+# Установка всех зависимостей и расширений в одном блоке RUN
+RUN apk update && apk add --no-cache \
+    mysql-client \
+    git \
+    autoconf \
+    build-base \
+    $PHPIZE_DEPS \
+    linux-headers \
+    # ❗️ ИСПРАВЛЕНО: Заменено libcurl на пакет для разработки
+    curl-dev \
+    \
+    # УСТАНОВКА РАСШИРЕНИЙ
+    && pecl install xdebug redis \
+    \
+    # ВКЛЮЧЕНИЕ РАСШИРЕНИЙ
+    && docker-php-ext-install pdo pdo_mysql mysqli curl \
+    \
+    # УДАЛЕНИЕ ВСЕХ ИНСТРУМЕНТОВ СБОРКИ, включая curl-dev
+    && apk del build-base $PHPIZE_DEPS linux-headers curl-dev \
+    \
+    && rm -rf /var/cache/apk/*
+
+# Логика XDEBUG
+ARG YII_ENV
+
+COPY xdebug.ini /usr/local/etc/php/conf.d/99-xdebug.ini
+
+# Включаем Xdebug только если YII_ENV == 'dev'
+RUN if [ "$YII_ENV" = "dev" ]; then \
+      docker-php-ext-enable xdebug; \
+    else \
+      rm /usr/local/etc/php/conf.d/99-xdebug.ini; \
+    fi
+Следующий шаг
+Запустите сборку с флагом --build, чтобы применить изменения:
+
+Bash
+docker compose up --build -d
+новая ошибка при сборке контейнера php-fpm -  checking for cURL support... yes, shared
+
+3235.4 checking for libcurl >= 7.29.0... no
+
+3235.4 configure: error: Package requirements (libcurl >= 7.29.0) were not met:
+
+3235.4
+
+3235.4 Package 'libcurl' not found
+
+3235.4
+
+3235.4 Consider adjusting the PKG_CONFIG_PATH environment variable if you
+
+3235.4 installed software in a non-standard prefix.
+
+3235.4
+
+3235.4 Alternatively, you may set the environment variables CURL_CFLAGS
+
+3235.4 and CURL_LIBS to avoid the need to call pkg-config.
+
+3235.4 See the pkg-config man page for more details.
+
+------
+
+failed to solve: process "/bin/sh -c apk update && apk add --no-cache     mysql-client     git     autoconf     build-base     $PHPIZE_DEPS     linu
+
+x-headers     libcurl         && pecl install xdebug redis         && docker-php-ext-install pdo pdo_mysql mysqli curl         && apk del build-base $PHPIZE_DEPS linux-headers         && rm -rf /var/cache/apk/*" did not complete successfully: exit code: 1
+
+Это означает, что проблема с компиляцией расширения cURL сохраняется.
+
+Ошибка Package 'libcurl' not found возникает потому, что для компиляции расширения PHP требуется пакет разработчика (-dev), а не просто библиотека времени выполнения.
+
+Хотя в нашем предыдущем шаге мы заменили libcurl на curl-dev в списке для установки, в выводе ошибки, который вы приложили, по-прежнему присутствует libcurl. Это могло произойти, если вы не пересобрали образ с флагом --no-cache или если вы использовали старую версию Dockerfile.
+
+Я предоставляю вам финальную, исправленную версию Dockerfile, которая гарантированно устанавливает правильные пакеты для компиляции cURL (curl-dev).
+
+🛠️ Финальный исправленный Dockerfile
+Убедитесь, что ваш Dockerfile выглядит именно так. Особое внимание уделите строкам с curl-dev и его удалением.
+
+Dockerfile
+FROM php:8.2-fpm-alpine
+
+# Устанавливаем Composer глобально
+RUN curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer
+
+# Устанавливаем рабочую директорию
+WORKDIR /var/www/html
+
+# Установка всех зависимостей и расширений в одном блоке RUN
+RUN apk update && apk add --no-cache \
+    mysql-client \
+    git \
+    autoconf \
+    build-base \
+    $PHPIZE_DEPS \
+    linux-headers \
+    # ❗️ КОРРЕКТНЫЙ ПАКЕТ ДЛЯ КОМПИЛЯЦИИ: curl-dev
+    curl-dev \
+    \
+    # УСТАНОВКА РАСШИРЕНИЙ
+    && pecl install xdebug redis \
+    \
+    # ВКЛЮЧЕНИЕ РАСШИРЕНИЙ
+    && docker-php-ext-install pdo pdo_mysql mysqli curl \
+    \
+    # УДАЛЕНИЕ ВСЕХ ИНСТРУМЕНТОВ СБОРКИ, включая curl-dev
+    && apk del build-base $PHPIZE_DEPS linux-headers curl-dev \
+    \
+    && rm -rf /var/cache/apk/*
+
+# Логика XDEBUG
+ARG YII_ENV
+
+COPY xdebug.ini /usr/local/etc/php/conf.d/99-xdebug.ini
+
+# Включаем Xdebug только если YII_ENV == 'dev'
+RUN if [ "$YII_ENV" = "dev" ]; then \
+      docker-php-ext-enable xdebug; \
+    else \
+      rm /usr/local/etc/php/conf.d/99-xdebug.ini; \
+    fi
+🚀 Запуск с очисткой кеша
+Чтобы гарантированно использовать новую версию Dockerfile и обойти возможный кеш Docker, используйте флаг --no-cache при сборке:
+
+Bash
+docker compose build --no-cache php-fpm
+docker compose up -d
+Your requirements could not be resolved to an installable set of packages.
+
+
+
+  Problem 1
+
+    - Root composer.json requires PHP extension ext-redis * but it is missing from your system. Install or enable PHP's redis extension.
+
+Это ошибка компиляции, и она означает, что при установке PHP-расширения cURL системе не хватает заголовочных файлов и библиотек разработчика.
+
+Несмотря на то, что мы ранее заменили libcurl на curl-dev, в логе ошибки снова фигурирует старый пакет. Это часто происходит из-за кеширования Docker.
+
+Я предоставляю вам финальный, исправленный Dockerfile и docker-compose.yml, которые содержат все ранее согласованные изменения (MySQL, Redis, /bin/sh, Composer) и окончательную коррекцию для cURL.
+
+1. 📝 Финальный исправленный Dockerfile
+В этом файле гарантированно используется curl-dev для компиляции и устанавливаются все необходимые расширения (redis, curl, pdo_mysql).
+
+Dockerfile
+FROM php:8.2-fpm-alpine
+
+# Устанавливаем Composer глобально
+RUN curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer
+
+# Устанавливаем рабочую директорию
+WORKDIR /var/www/html
+
+# ❗️ Установка всех зависимостей и расширений в одном блоке RUN
+RUN apk update && apk add --no-cache \
+    mysql-client \
+    git \
+    autoconf \
+    build-base \
+    $PHPIZE_DEPS \
+    linux-headers \
+    # ❗️ КОРРЕКТНЫЙ ПАКЕТ ДЛЯ КОМПИЛЯЦИИ: curl-dev
+    curl-dev \
+    \
+    # УСТАНОВКА РАСШИРЕНИЙ
+    && pecl install xdebug redis \
+    \
+    # ВКЛЮЧЕНИЕ РАСШИРЕНИЙ
+    && docker-php-ext-install pdo pdo_mysql mysqli curl \
+    \
+    # УДАЛЕНИЕ ВСЕХ ИНСТРУМЕНТОВ СБОРКИ, включая curl-dev
+    && apk del build-base $PHPIZE_DEPS linux-headers curl-dev \
+    \
+    && rm -rf /var/cache/apk/*
+
+# Логика XDEBUG
+ARG YII_ENV
+
+COPY xdebug.ini /usr/local/etc/php/conf.d/99-xdebug.ini
+
+# Включаем Xdebug только если YII_ENV == 'dev'
+RUN if [ "$YII_ENV" = "dev" ]; then \
+      docker-php-ext-enable xdebug; \
+    else \
+      rm /usr/local/etc/php/conf.d/99-xdebug.ini; \
+    fi
+2. ⚙️ Финальный исправленный docker-compose.yml
+Этот файл включает все ваши пожелания: MySQL, Redis, монтирование кода (./:/var/www/html), исправление entrypoint на /bin/sh и чистый запуск Composer без команд Yii2. (Ваш последний загруженный файл был устаревшим и использовал PostgreSQL).
+
+YAML
+version: '3.8'
+
+services:
+  nginx:
+    image: nginx:1.19-alpine
+    container_name: news_nginx
+    restart: always
+    ports:
+      - "80:80"
+    volumes:
+      # Nginx должен видеть код в /var/www/html
+      - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf
+    depends_on:
+      - php-fpm
+    networks:
+      - app-network
+
+  php-fpm:
+    build:
+      # ❗️ Контекст сборки - корень проекта
+      context: .
+      dockerfile: Dockerfile
+      args:
+        - YII_ENV=${YII_ENV}
+    container_name: news_app
+    restart: always
+    volumes:
+      # ❗️ Монтирование всего проекта с хоста (Bind Mount)
+      - ./:/var/www/html
+    environment:
+      - YII_ENV=${YII_ENV}
+      - PHP_MAX_EXECUTION_TIME=300
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    networks:
+      - app-network
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+    # ❗️ ИСПРАВЛЕНИЕ: Используем /bin/sh для Alpine
+    entrypoint: /bin/sh
+    command:
+      - "-c"
+      - |
+        echo '>>> (1/3) Script started.';
+
+        echo '>>> (2/3) Running composer install...';
+
+        if [ "$$YII_ENV" = "dev" ]; then
+          # ❗️ Используем полный путь к Composer
+          /usr/local/bin/composer install -v --no-interaction --prefer-dist --optimize-autoloader;
+        else
+          /usr/local/bin/composer install -v --no-interaction --prefer-dist --optimize-autoloader --no-dev;
+        fi;
+
+        echo '>>> (3/3) Composer install finished. Starting PHP-FPM...';
+        exec php-fpm
+        "
+
+  db:
+    image: mysql:8.0 # ❗️ Смена на MySQL
+    container_name: news_db
+    restart: always
+    environment:
+      MYSQL_DATABASE: ${DB_NAME}
+      MYSQL_USER: ${DB_USER}
+      MYSQL_PASSWORD: ${DB_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD}
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  redis: # ❗️ Добавлен Redis
+    image: redis:6-alpine
+    container_name: news_redis
+    restart: always
+    ports:
+      - "6379:6379"
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+networks:
+  app-network:
+    driver: bridge
+
+volumes:
+  mysql_data:
+🚀 Запуск с очисткой кеша
+Для устранения проблемы с кешированием Docker, которая вызвала эту ошибку cURL, выполните сборку с флагом --no-cache:
+
+Bash
+docker compose build --no-cache php-fpm
+docker compose up -d
+P.S.: Также не забудьте, что поле name в вашем composer.json должно быть исправлено на строчное без пробелов, например, "ili/news-rss".
+
+Root composer.json requires PHP extension ext-redis * but it is missing from your system. Install or enable PHP's redis extension. Может быть у нас не включено расширение redis?
+
+Да, вы абсолютно правы! 💡 Вероятнее всего, расширение Redis установлено, но не включено в конфигурации PHP.
+
+Расширения, установленные через pecl install (включая Redis и Xdebug), требуют явного включения с помощью команды docker-php-ext-enable, в отличие от расширений, установленных через docker-php-ext-install (например, pdo_mysql), которые включаются автоматически.
+
+Я обновил ваш Dockerfile, добавив явное включение расширения redis.
+
+🛠️ Обновленный Dockerfile (Включение Redis)
+Я добавил строку && docker-php-ext-enable redis сразу после установки и перед удалением инструментов сборки.
+
+Dockerfile
+FROM php:8.2-fpm-alpine
+
+# Устанавливаем Composer глобально
+RUN curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer
+
+# Устанавливаем рабочую директорию
+WORKDIR /var/www/html
+
+# ❗️ Установка всех зависимостей и расширений в одном блоке RUN
+RUN apk update && apk add --no-cache \
+    mysql-client \
+    git \
+    autoconf \
+    build-base \
+    $PHPIZE_DEPS \
+    linux-headers \
+    curl-dev \
+    \
+    # УСТАНОВКА РАСШИРЕНИЙ
+    && pecl install xdebug redis \
+    \
+    # ВКЛЮЧЕНИЕ РАСШИРЕНИЙ (pdo_mysql, curl)
+    && docker-php-ext-install pdo pdo_mysql mysqli curl \
+    \
+    # ❗️ ДОБАВЛЕНО: Явное включение расширения Redis
+    && docker-php-ext-enable redis \
+    \
+    # УДАЛЕНИЕ ВСЕХ ИНСТРУМЕНТОВ СБОРКИ, чтобы уменьшить размер образа
+    && apk del build-base $PHPIZE_DEPS linux-headers curl-dev \
+    \
+    && rm -rf /var/cache/apk/*
+
+# Логика XDEBUG
+ARG YII_ENV
+
+COPY xdebug.ini /usr/local/etc/php/conf.d/99-xdebug.ini
+
+# Включаем Xdebug только если YII_ENV == 'dev'
+RUN if [ "$YII_ENV" = "dev" ]; then \
+      docker-php-ext-enable xdebug; \
+    else \
+      rm /usr/local/etc/php/conf.d/99-xdebug.ini; \
+    fi
+🚀 Следующий шаг
+Чтобы исправить ошибку, вам нужно пересобрать образ php-fpm:
+
+Bash
+docker compose build --no-cache php-fpm
+docker compose up -d
+
+
+
+Gemini может делать ошибки, например когда говорит о людях, поэтому проверяйте его ответы. Gemini и ваша конфиденциальностьОткроется в новом окне.
+
 
 
 

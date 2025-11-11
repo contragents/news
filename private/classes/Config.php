@@ -64,6 +64,6 @@ class Config
 
     public static function isDev()
     {
-        return self::$config['env'] === self::DEV;
+        return self::$config['YII_ENV'] === self::DEV;
     }
 }

@@ -28,3 +28,5 @@ if (count($pathParts) > 2 || class_exists($controller)) {
     exit;
 }
 
+print (new BaseController('', $_REQUEST))->run();
+

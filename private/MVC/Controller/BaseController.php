@@ -27,20 +27,28 @@ class BaseController
         }
     }
 
-    /**
-     * @param string $viewName = 'Index'
-     * @return string
-     */
-    protected function render($viewName = 'index'): string
+    public function indexAction(): string
     {
-        GLOBAL $controller;
-        $contr = str_replace('Controller', '', $controller);
-        $res = self::include(static::VIEW_PATH . "$contr/{$viewName}View.php");
-
-        return $res;
+        return $this->render();
     }
 
-    private function include($filename)
+    public function testAction(): string
+    {
+        return $this->render('test');
+    }
+
+    /**
+     * @param string $viewName = 'index'
+     * @return string
+     */
+    protected function render(string $viewName = 'index'): string
+    {
+        $contr = str_replace('Controller', '', get_called_class());
+
+        return self::include(static::VIEW_PATH . "$contr/{$viewName}View.php") ?: $this->renderCommon('404');
+    }
+
+    private function include($filename): string
     {
         if (is_file($filename)) {
             ob_start();
@@ -64,5 +72,13 @@ class BaseController
     public static function forbidden()
     {
         (new self())->forbiddenAction();
+    }
+
+    private function renderCommon(string $string): string
+    {
+        header('HTTP/1.0 404 Not found');
+        echo 'Not found';
+
+        exit;
     }
 }
