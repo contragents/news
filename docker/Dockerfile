@@ -19,7 +19,7 @@ RUN apk update && apk add --no-cache \
     \
     && docker-php-ext-install pdo pdo_mysql mysqli \
     \
-    # УДАЛЯЕМ ИНСТРУМЕНТЫ СБОРКИ, ЧТОБЫ УМЕНЬШИТЬ РАЗМЕР ОБРАЗА
+    # УДАЛЯЕМ ИНСТРУМЕНТЫ СБОРКИ, ЧТОБЫ УМЕНЬШИТЬ РАЗМЕР ОБРАЗА \
     && apk del build-base $PHPIZE_DEPS \
     \
     && rm -rf /var/cache/apk/*
