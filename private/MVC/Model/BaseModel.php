@@ -2,7 +2,6 @@
 
 use classes\Cache;
 use classes\DB;
-use classes\DeFiService;
 use classes\ORM;
 
 
@@ -25,6 +24,13 @@ class BaseModel implements Iterator
     const CONDITIONS = ['=' => '=', '!=' => '!=', 'in' => 'in', '<' => '<', '>' => '>', '<=' => '<=', '>=' => '>=',];
     const TABLE_NAME = 'players';
     const AND_NOT_DELETED = ' AND is_deleted = 0 ';
+
+    /** @var array DB_SETTINGS MySQL table settings for migrations */
+    const DB_SETTINGS = [
+        'field_types' => [],
+        'indices' => [],
+        'options' => 'ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci ROW_FORMAT = Dynamic'
+    ];
 
     /** int */
     const ID_FIELD = 'id';
@@ -432,7 +438,7 @@ class BaseModel implements Iterator
                 return false;
             }
         } catch (Throwable $e) {
-            DeFiService::reportError($e, ['query' => $query]);
+
         }
     }
 
@@ -511,8 +517,6 @@ class BaseModel implements Iterator
         $query = ORM::update(static::TABLE_NAME)
             . ORM::set($setValues)
             . $ormWhere;
-
-        Cache::hset('parammass_query', $query, $query);
 
         return DB::queryInsert($query);
     }
@@ -601,21 +605,11 @@ class BaseModel implements Iterator
         // Обрабатываем массивы полей-условий-значений
         if (is_array($field) || is_array($condition) || is_array($value)) {
             if (!is_array($field) || !is_array($condition) || !is_array($value)) {
-                mp(
-                    ['field' => $field, 'condition' => $condition, 'value' => $value],
-                    'Error in types of field-condition-value',
-                    __METHOD__
-                );
 
                 return [];
             }
 
             if (count($field) != count($condition) || count($field) != count($value) || count($field) == 0) {
-                mp(
-                    ['field' => $field, 'condition' => $condition, 'value' => $value],
-                    'Error in count of field-condition-value',
-                    __METHOD__
-                );
 
                 return [];
             }
@@ -630,8 +624,6 @@ class BaseModel implements Iterator
                         ||
                         empty($value[$num])
                     ) {
-                        mp([$num => $value[$num]], "VALUE $num for IN is WRONG!!!", __METHOD__);
-
                         return [];
                     }
 
@@ -640,8 +632,6 @@ class BaseModel implements Iterator
                         : ORM::whereIn($fld, $value[$num]);
                 } else {
                     if (!in_array($condition[$num], self::CONDITIONS)) {
-                        mp($condition[$num], "CONDITION $num is WRONG!!!", __METHOD__);
-
                         return [];
                     }
 
@@ -661,16 +651,12 @@ class BaseModel implements Iterator
                     ||
                     empty($value)
                 ) {
-                    mp($value, 'VALUE is WRONG!!!', __METHOD__);
-
                     return [];
                 }
 
                 $query .= ORM::whereIn($field, $value);
             } else {
                 if (!in_array($condition, self::CONDITIONS)) {
-                    mp($condition, 'CONDITION is WRONG!!!', __METHOD__);
-
                     return [];
                 }
                 $query .= ORM::where($field, $condition, $value, $isRaw);
@@ -709,16 +695,12 @@ class BaseModel implements Iterator
                 ||
                 empty($value)
             ) {
-                mp($value, 'VALUE is WRONG!!!', __METHOD__);
-
                 return [];
             }
 
             $query .= ORM::whereIn($field, $value);
         } else {
             if (!in_array($condition, self::CONDITIONS)) {
-                mp($condition, 'CONDITION is WRONG!!!', __METHOD__);
-
                 return [];
             }
             $query .= ORM::where($field, $condition, $value, $isRaw);
@@ -949,7 +931,7 @@ class BaseModel implements Iterator
                 }
             }
         } catch (Throwable $e) {
-            Cache::setex('test.__get', 600, $e->__toString());
+
         }
 
         return null;

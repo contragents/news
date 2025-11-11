@@ -2,77 +2,20 @@
 
 namespace classes;
 
-use CakePriceModel;
 
 class Command
 {
-    public static $dryRun = false; // Признак полного восстановления keydb
-    public $params = [];
-    public static $runTimeStatus = false; // Признак факта работы скрипта (или падения по Эксепшн)
-    public static $scriptRunTimestamp = false; // Начало выполнения скрипта
-    // Специфические константы для наследников BEGIN
-    const LAST_UPDATE_TIMESTAMP_KEY = 'auction_last_update';
-    const DEFAULT_DATE_FROM = '2022-05-01';
-    // Специфические константы для наследников END
+    public array $params = [];
+    public static bool $runTimeStatus = false; // Признак факта работы скрипта (или падения по Эксепшн)
+    public static ?float $scriptRunTimestamp = null; // Начало выполнения скрипта
 
-    const MAX_COMMAND_LIFETIME = 1 * 60 * 60; // Максимальное время жизни признака выполнения скрипта - далее считаем что он зомби
-    const DEFAULT_EXEC_TIME = 10 * 60; // Время исполнения скрипта по умолчанию
+    const EXEC_TIME = 10 * 60; // Время исполнения скрипта по умолчанию
     const DEFAULT_TIME_TO_LIVE = 60;
     const COMMAND_KEY_PREFIX = 'command_';
-    const PARALLEL_EXEC = 'parallel_exec';
-    const YES = 'yes';
+    const PARALLEL_EXEC_PARAM = 'parallel_exec';
     const PARAMS_LIST = []; // массив обязательных параметров для потомков
 
-    /**
-     * Получает id сохраненной в БД цены. Проверяет кеш во избежание двойного сохранения от разных воркеров
-     * Возвращает 0, если цена не сохранена в БД почемуто
-     * @param int $pairId
-     * @param float $price
-     * @return int
-     */
-    protected static function getPriceId(int $pairId, float $price): int
-    {
-        if (!($cakePriceId = (self::priceIds($pairId) ?? false))) {
-            print $cakePriceId = (CakePriceModel::add(
-                [
-                    CakePriceModel::PRICE_FIELD => $price,
-                    CakePriceModel::PAIR_ID_FIELD => $pairId,
-                ]
-            ) ?: 0);
-
-            if ($cakePriceId) {
-                self::setPriceIds($pairId, $cakePriceId);
-            }
-        }
-
-        return $cakePriceId;
-    }
-
-    /**
-     * Ставим айдишники сохраненных в БД цен, чтобы избежать двойного сохранения
-     * @param int $pairId
-     * @return int|null
-     */
-    public static function priceIds(int $pairId): ?int
-    {
-        $minute = date('i');
-
-        return ((int)Cache::get(PancakeApi::CACHED_PRICE_PREFIX . "{$pairId}_{$minute}")) ?: null;
-    }
-
-    /**
-     * Ставим айдишники сохраненных в БД цен, чтобы избежать двойного сохранения
-     * @param int $pairId
-     * @param int $cakePriceId
-     */
-    public static function setPriceIds(int $pairId, int $cakePriceId)
-    {
-        $minute = date('i');
-
-        Cache::setex(PancakeApi::CACHED_PRICE_PREFIX . "{$pairId}_{$minute}", PancakeApi::CACHE_PRICE_TTL, $cakePriceId);
-    }
-
-    protected static function hasTimeToExecute()
+    protected static function hasTimeToExecute(): bool
     {
         if (!static::$scriptRunTimestamp) {
             static::$scriptRunTimestamp = microtime(true);
@@ -80,7 +23,7 @@ class Command
             return true;
         }
 
-        if (microtime(true) - static::$scriptRunTimestamp > static::DEFAULT_EXEC_TIME) {
+        if (microtime(true) - static::$scriptRunTimestamp > static::EXEC_TIME) {
             return false;
         } else {
             return true;
@@ -94,7 +37,7 @@ class Command
 
     public function checkParam(string $paramName): bool
     {
-        return ($this->params[$paramName] ?? false) == 'yes';
+        return ($this->params[$paramName] ?? false) === 'yes';
     }
 
     public function __construct($scriptName)
@@ -105,19 +48,16 @@ class Command
 
         foreach (static::PARAMS_LIST as $param) {
             if (empty($this->params[$param])) {
-                mp($param, 'Missed param in Command ' . $scriptName, __METHOD__);
-
-                exit();
+                throw new \Exception($param . ' - Missed param in Command ' . $scriptName . ' ' . __METHOD__);
             }
         }
 
-        // todo static::DEFAULT_EXEC_TIME не может быть false, т.к. наследуется от класса комманд
-        // каждый воркер должен настраивать константу DEFAULT_EXEC_TIME под себя или использовать комманд::
+        // Каждый воркер должен настраивать константу DEFAULT_EXEC_TIME под себя или использовать комманд::
         set_time_limit(
-            ($this->params['time_to_work'] ?? static::DEFAULT_EXEC_TIME) + Orchestrator::EXECUTION_ABOVE_TIME
+            ($this->params['time_to_work'] ?? static::EXEC_TIME) + Orchestrator::EXECUTION_ABOVE_TIME
         );
 
-        if ($this->checkParam(self::PARALLEL_EXEC)) {
+        if ($this->checkParam(self::PARALLEL_EXEC_PARAM)) {
             static::$runTimeStatus = true;
             self::setCommandExecuting();
 
@@ -147,6 +87,17 @@ class Command
         }
     }
 
+    public static function prolongExecution(int $numSeconds = 0): void
+    {
+        if (!$numSeconds || $numSeconds < 0) {
+            $numSeconds = static::EXEC_TIME;
+        }
+
+        set_time_limit($numSeconds);
+
+        self::setCommandExecuting();
+    }
+
     public function __destruct()
     {
         if (static::$runTimeStatus) {
@@ -156,26 +107,23 @@ class Command
 
     private static function setCommandExecuting(): void
     {
-        Cache::setex(static::COMMAND_KEY_PREFIX, static::DEFAULT_EXEC_TIME * 2, date('U'));
-    }
-
-    public static function prolongExecution(int $numSeconds = 0)
-    {
-        if (!$numSeconds || $numSeconds < 0) {
-            $numSeconds = static::DEFAULT_EXEC_TIME;
+        if (Config::noRedis()) {
+            return;
         }
 
-        set_time_limit($numSeconds);
-
-        self::setCommandExecuting();
+        Cache::setex(static::COMMAND_KEY_PREFIX, static::EXEC_TIME * 2, date('U'));
     }
 
     public static function timeToEndOfExecution(string $callingClassName = '')
     {
+        if (Config::noRedis()) {
+            return self::DEFAULT_TIME_TO_LIVE;
+        }
+
         return (
             $callingClassName
                 ? $callingClassName::DEFAULT_EXEC_TIME
-                : static::DEFAULT_EXEC_TIME
+                : static::EXEC_TIME
             )
             -
             (
@@ -192,6 +140,10 @@ class Command
 
     private function isCommandExecuting(): bool
     {
+        if (Config::noRedis()) {
+            return false;
+        }
+
         if (Cache::exists(static::COMMAND_KEY_PREFIX)) {
             return true;
         }
@@ -201,9 +153,13 @@ class Command
 
     public function noDateExit(): void
     {
+        if (Config::noRedis()) {
+            exit;
+        }
+
         // Удаляем признак выполнения скрипта
         Cache::del(static::COMMAND_KEY_PREFIX);
 
-        exit();
+        exit;
     }
 }

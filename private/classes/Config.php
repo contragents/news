@@ -66,4 +66,9 @@ class Config
     {
         return self::$config['YII_ENV'] === self::DEV;
     }
+
+    public static function noRedis(): bool
+    {
+        return (self::$config['REDIS'] ?? false) === 'no';
+    }
 }

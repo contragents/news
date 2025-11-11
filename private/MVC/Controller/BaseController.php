@@ -1,5 +1,6 @@
 <?php
 
+use classes\Config;
 use JetBrains\PhpStorm\NoReturn;
 
 class BaseController
@@ -34,7 +35,7 @@ class BaseController
 
     public function testAction(): string
     {
-        return $this->render('test');
+        return include __DIR__ . '/../../command/MigrationWorker.php';
     }
 
     /**

@@ -16,23 +16,23 @@ trait QueryTrait
     private ?string $model = null;
 
     /**
-     * @var static|null the value for the current iteration
+     * @var static|null $Value the value for the current iteration
      */
     private ?self $Value = null;
     /**
-     * @var int|null the limit of query (without offset)
+     * @var int|null $Limit the limit of query (without offset)
      */
     private ?int $Limit = null;
     /**
-     * @var int the offset of query
+     * @var int $Offset the offset of query
      */
     private int $Offset = 0;
     /**
-     * @var int the current iteration
+     * @var int $Iteration the current iteration
      */
     private int $Iteration = 0;
     /**
-     * @var bool|null if current element is valid
+     * @var bool|null $isValid if current element is valid
      */
     private ?bool $isValid = null;
 
@@ -233,7 +233,7 @@ trait QueryTrait
      * @link https://php.net/manual/en/iterator.next.php
      * @return void Any returned value is ignored.
      */
-    public function next()
+    public function next(): void
     {
         unset ($this->Value);
         if ($this->isValid === false) {
@@ -258,7 +258,7 @@ trait QueryTrait
      * @link https://php.net/manual/en/iterator.key.php
      * @return string|float|int|bool|null scalar on success, or null on failure.
      */
-    public function key()
+    public function key(): mixed
     {
         return $this->valid() ? $this->Iteration : null;
     }
@@ -269,7 +269,7 @@ trait QueryTrait
      * @return bool The return value will be casted to boolean and then evaluated.
      * Returns true on success or false on failure.
      */
-    public function valid()
+    public function valid(): bool
     {
         return $this->isValid ?? false;
     }
@@ -279,7 +279,7 @@ trait QueryTrait
      * @link https://php.net/manual/en/iterator.rewind.php
      * @return void Any returned value is ignored.
      */
-    public function rewind()
+    public function rewind(): void
     {
         $this->Iteration = 0;
 

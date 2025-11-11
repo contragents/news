@@ -19,7 +19,7 @@ class Orchestrator
         return Cache::get(self::SCRIPT_START_TIME_PREFIX . $scriptName);
     }
 
-    public static function getParams($scriptName, $argc = 1, $argv = [])
+    public static function getParams($scriptName, $argc = 1, $argv = []): array
     {
         $params = [];
 
