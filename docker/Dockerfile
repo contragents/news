@@ -11,21 +11,25 @@ RUN apk update && apk add --no-cache \
     mysql-client \
     git \
     autoconf \
+    build-base \
+    $PHPIZE_DEPS \
+    linux-headers \
+    \
     && pecl install xdebug \
-    && rm -rf /var/cache/apk/*
-
-# Установка зависимостей MySQL
-RUN apk add --no-cache $PHPIZE_DEPS \
+    \
     && docker-php-ext-install pdo pdo_mysql mysqli \
-    && apk del $PHPIZE_DEPS
+    \
+    # УДАЛЯЕМ ИНСТРУМЕНТЫ СБОРКИ, ЧТОБЫ УМЕНЬШИТЬ РАЗМЕР ОБРАЗА
+    && apk del build-base $PHPIZE_DEPS \
+    \
+    && rm -rf /var/cache/apk/*
 
 # Логика XDEBUG
 ARG YII_ENV
 
-# Предполагаем, что у вас есть файл xdebug.ini в контексте сборки
 COPY xdebug.ini /usr/local/etc/php/conf.d/99-xdebug.ini
 
-# ❗️ Включаем Xdebug только если YII_ENV == 'dev'
+# Включаем Xdebug только если YII_ENV == 'dev'
 RUN if [ "$YII_ENV" = "dev" ]; then \
       docker-php-ext-enable xdebug; \
     else \
