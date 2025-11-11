@@ -20,9 +20,9 @@ services:
     container_name: news_app
     restart: always
     volumes:
-      - ./:/var/www/html/
+      - ./:/var/www/html
     environment:
-      # ❗️ ВОЗВРАЩЕНА переменная для Composer (dev/prod)
+      # Переменные, необходимые для логики Docker/Composer
       - YII_ENV=${YII_ENV}
       - PHP_MAX_EXECUTION_TIME=300
     depends_on:
@@ -32,22 +32,18 @@ services:
       - app-network
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    # Указываем entrypoint, отключая скрипт образа
     entrypoint: /bin/bash
-    # Передаем 'command:' как аргумент для /bin/bash
-    # Используем формат списка и YAML-блок '|' для чистоты
     command:
       - "-c"
       - |
         echo '>>> (1/3) Script started.';
         
         echo '>>> (2/3) Running composer install...';
+        
         if [ "$$YII_ENV" = "dev" ]; then
-          # Установка для разработки (включая dev-зависимости)
-          php -d memory_limit=-1 -d xdebug.mode=off /usr/local/bin/composer.phar install -v --no-interaction --prefer-dist --optimize-autoloader;
+          composer install -v --no-interaction --prefer-dist --optimize-autoloader;
         else
-          # Установка для продакшена (исключая dev-зависимости)
-          php -d memory_limit=-1 /usr/local/bin/composer.phar install -v --no-interaction --prefer-dist --optimize-autoloader --no-dev;
+          php -d xdebug.mode=off composer install -v --no-interaction --prefer-dist --optimize-autoloader --no-dev;
         fi;
 
         echo '>>> (3/3) Composer install finished. Starting PHP-FPM...';
@@ -59,6 +55,7 @@ services:
     container_name: news_db
     restart: always
     environment:
+      # Переменные для инициализации MySQL
       MYSQL_DATABASE: ${DB_NAME}
       MYSQL_USER: ${DB_USER}
       MYSQL_PASSWORD: ${DB_PASSWORD}
